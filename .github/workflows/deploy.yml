@@ -25,6 +25,7 @@ jobs:
     timeout-minutes: 45
     outputs:
       cf: ${{ steps.mode.outputs.cf }}
+      pages: ${{ steps.mode.outputs.pages }}
     steps:
       - uses: actions/checkout@v4
 
@@ -71,14 +72,18 @@ jobs:
         id: mode
         env:
           CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
         run: |
+          # Vercel token present -> publish to Vercel project jawa-dashboard behind Google sign-in (site/ gate, JAWA_AUTH=sso).
           # Cloudflare token present -> publish to Cloudflare Pages (behind Access). Otherwise GitHub Pages.
+          if [ -n "$VERCEL_TOKEN" ]; then echo "vercel=true" >> "$GITHUB_OUTPUT"; else echo "vercel=false" >> "$GITHUB_OUTPUT"; fi
           if [ -n "$CF_TOKEN" ]; then echo "cf=true" >> "$GITHUB_OUTPUT"; else echo "cf=false" >> "$GITHUB_OUTPUT"; fi
+          if [ -z "$VERCEL_TOKEN" ] && [ -z "$CF_TOKEN" ]; then echo "pages=true" >> "$GITHUB_OUTPUT"; else echo "pages=false" >> "$GITHUB_OUTPUT"; fi
 
       - name: Build dashboard from Drive sheets
         env:
           JAWA_SOURCES: ${{ secrets.JAWA_SOURCES }}
-          JAWA_AUTH: ${{ vars.JAWA_AUTH }}
+          JAWA_AUTH: ${{ steps.mode.outputs.vercel == 'true' && 'sso' || vars.JAWA_AUTH }}
         run: |
           printf '%s' "$JAWA_SOURCES" > work/sources.json
           python pipeline/build.py --inputs work/inputs --live work/live.json --sources work/sources.json --out work/out
@@ -116,6 +121,16 @@ jobs:
             sleep 3
           done
 
+      - name: Publish to Vercel (Google sign-in)
+        if: steps.mode.outputs.vercel == 'true'
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: team_s7HptWyFQ3sLgFPVidLwNY4E          # cardekhogroups-projects (not secret)
+          VERCEL_PROJECT_ID: prj_cPXsp30MVI4MRsZOnB8tepdikkc3   # jawa-dashboard (not secret)
+        run: |
+          cp -r site/. _site/
+          cd _site && npx -y vercel@latest deploy --prod --yes --token "$VERCEL_TOKEN"
+
       - name: Publish to Cloudflare Pages
         if: steps.mode.outputs.cf == 'true'
         env:
@@ -126,15 +141,15 @@ jobs:
           npx -y wrangler@4 pages deploy _site --project-name "${CF_PROJECT:-jawa-dashboard}" --branch main --commit-dirty=true
 
       - uses: actions/configure-pages@v5
-        if: steps.mode.outputs.cf != 'true'
+        if: steps.mode.outputs.pages == 'true'
       - uses: actions/upload-pages-artifact@v3
-        if: steps.mode.outputs.cf != 'true'
+        if: steps.mode.outputs.pages == 'true'
         with:
           path: _site
 
   deploy:
     needs: build
-    if: needs.build.outputs.cf != 'true'
+    if: needs.build.outputs.pages == 'true'
     runs-on: ubuntu-latest
     environment:
       name: github-pages

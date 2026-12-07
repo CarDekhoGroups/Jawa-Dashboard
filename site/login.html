@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>Sign in · Jawa Yezdi BSA Dashboard</title>
+<style>
+  :root{--bd:#0b5c6b;--accent:#e8532b;--text:#1d2433;--muted:#6b7385;--border:#e3e7ee;--bg:#f5f7fa}
+  *{box-sizing:border-box}
+  body{margin:0;font-family:Inter,system-ui,-apple-system,"Segoe UI",sans-serif;background:var(--bg);color:var(--text);min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px}
+  .card{background:#fff;border:1px solid var(--border);border-radius:14px;box-shadow:0 10px 30px rgba(20,30,50,.08);padding:32px;width:100%;max-width:420px;text-align:center}
+  .wide{max-width:860px;text-align:left}
+  h1{font-size:20px;margin:0 0 6px}
+  p{color:var(--muted);font-size:13.5px;line-height:1.55;margin:6px 0}
+  .pill{display:inline-block;margin:14px 0 18px;font-size:11.5px;color:var(--muted);background:#eef2f6;border-radius:6px;padding:5px 10px}
+  button,.btn{font:inherit;font-size:14px;font-weight:600;border-radius:9px;padding:10px 16px;cursor:pointer;border:1px solid var(--border);background:#fff;color:var(--text);text-decoration:none;display:inline-flex;align-items:center;gap:8px}
+  .primary{background:var(--bd);border-color:var(--bd);color:#fff}
+  .err{color:#b42318;font-size:13px;margin-top:12px;display:none}
+  table{width:100%;border-collapse:collapse;margin-top:14px;font-size:13px}
+  th,td{padding:9px 8px;border-bottom:1px solid var(--border);text-align:left}
+  th{font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted)}
+  select{font:inherit;font-size:13px;padding:5px 6px;border-radius:6px;border:1px solid var(--border)}
+  .row{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
+  .tag{font-size:11px;font-weight:700;border-radius:5px;padding:2px 7px;background:#fff4e5;color:#9a5b00}
+  [hidden]{display:none!important}
+</style></head>
+<body>
+<div class="card" id="signin" hidden>
+  <h1>Jawa · Yezdi · BSA</h1>
+  <p>Lead performance dashboard by BikeDekho.</p>
+  <div class="pill">Sign in with your Google account; new users need approval</div><br>
+  <button class="primary" id="googleBtn">Sign in with Google</button>
+  <div class="err" id="err"></div>
+</div>
+
+<div class="card" id="busy"><p>Checking your access…</p></div>
+
+<div class="card" id="pending" hidden>
+  <h1>Access requested</h1>
+  <p id="pendingMsg">Your request has been sent. An admin (Utkarsh or Aditya) will approve it; then reload this page.</p>
+  <p style="margin-top:16px"><button id="signout1">Sign out</button></p>
+</div>
+
+<div class="card wide" id="admin" hidden>
+  <div class="row">
+    <div><h1>Access · Jawa Dashboard</h1><p id="who"></p></div>
+    <div style="display:flex;gap:8px"><a class="btn primary" id="openBtn" href="/">Open dashboard →</a><button id="signout2">Sign out</button></div>
+  </div>
+  <table><thead><tr><th>User</th><th>Requested</th><th>Access</th><th></th></tr></thead><tbody id="users"></tbody></table>
+  <p style="margin-top:12px">Viewer, Full and Admin can all open the dashboard; Full and Admin also get the Excel Dump; Admin manages this list. A change applies at the user's next sign-in (sessions last 12 hours).</p>
+</div>
+
+<script type="module">
+import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.7.1/firebase-app.js';
+import { getAuth, GoogleAuthProvider, signInWithPopup, signOut, onAuthStateChanged } from 'https://www.gstatic.com/firebasejs/10.7.1/firebase-auth.js';
+import { getFirestore, doc, getDoc, setDoc, updateDoc, collection, getDocs, serverTimestamp } from 'https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js';
+
+const app = initializeApp({
+  apiKey: 'AIzaSyBaWZz8Y3RAsdJ_uSAYOO1h4owFNSHhKPk',
+  authDomain: 'bd-ldr-dashboards.firebaseapp.com',
+  projectId: 'bd-ldr-dashboards',
+  messagingSenderId: '1051099492061',
+  appId: '1:1051099492061:web:bfe9cd3db415b162803534',
+});
+const auth = getAuth(app), db = getFirestore(app);
+const COL = 'jawa_users';
+// keep in step with adminEmail() / fullAccessEmail() in the bd-ldr-dashboards Firestore rules
+const ADMIN_EMAILS = ['utkarsh.kumar@girnarsoft.com', 'aditya.kumar@girnarsoft.com'];
+const FULL_ACCESS_EMAILS = ['sudhir.pai@girnarsoft.com'];
+const ROLES = ['pending', 'viewer', 'full', 'admin', 'denied'];
+
+const $ = (id) => document.getElementById(id);
+const show = (id) => ['signin', 'busy', 'pending', 'admin'].forEach((x) => ($(x).hidden = x !== id));
+const params = new URLSearchParams(location.search);
+let next = params.get('next') || '/';
+if (!next.startsWith('/') || next.startsWith('//') || next.startsWith('/login')) next = '/';
+$('openBtn').href = next;
+
+async function doSignOut() {
+  await fetch('/api/session', { method: 'DELETE' }).catch(() => {});
+  await signOut(auth);
+  location.replace('/login');
+}
+$('signout1').onclick = $('signout2').onclick = doSignOut;
+$('googleBtn').onclick = async () => {
+  $('err').style.display = 'none';
+  try { await signInWithPopup(auth, new GoogleAuthProvider()); }
+  catch (e) { $('err').textContent = e.message || 'Sign-in failed, try again.'; $('err').style.display = 'block'; }
+};
+
+if (params.has('signout')) { doSignOut(); }
+else onAuthStateChanged(auth, async (user) => {
+  if (!user) return show('signin');
+  show('busy');
+  const email = (user.email || '').toLowerCase();
+  try {
+    const ref = doc(db, COL, user.uid);
+    const snap = await getDoc(ref);
+    if (!snap.exists()) {
+      const role = ADMIN_EMAILS.includes(email) ? 'admin' : FULL_ACCESS_EMAILS.includes(email) ? 'full'
+        : /@(girnarsoft|girnarcare)\.com$/.test(email) ? 'viewer' : 'pending';
+      await setDoc(ref, { email, name: user.displayName || '', role, requestedAt: serverTimestamp() });
+    }
+    const r = await fetch('/api/session', { method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ idToken: await user.getIdToken(true) }) });
+    const res = await r.json().catch(() => ({}));
+    if (r.status === 403) {
+      if (res.status === 'denied') $('pendingMsg').textContent = 'Access to this dashboard was not approved. Contact Utkarsh or Aditya if you need it.';
+      return show('pending');
+    }
+    if (!r.ok) throw new Error(res.error || 'Sign-in failed (' + r.status + ')');
+    if (res.role === 'admin') return showAdmin(user);
+    location.replace(next);
+  } catch (e) {
+    $('err').textContent = e.message; $('err').style.display = 'block'; show('signin');
+  }
+});
+
+async function showAdmin(user) {
+  $('who').textContent = 'Signed in as ' + user.email;
+  const snap = await getDocs(collection(db, COL));
+  const rows = snap.docs.map((d) => ({ id: d.id, ...d.data() }))
+    .sort((a, b) => (a.role === 'pending' ? 0 : 1) - (b.role === 'pending' ? 0 : 1) || String(a.email).localeCompare(String(b.email)));
+  if (!params.has('admin') && !rows.some((u) => u.role === 'pending')) return location.replace(next);
+  const tb = $('users'); tb.textContent = '';
+  for (const u of rows) {
+    const tr = tb.insertRow();
+    const c1 = tr.insertCell(); c1.textContent = (u.name ? u.name + ' · ' : '') + (u.email || u.id);
+    if (u.role === 'pending') { const t = document.createElement('span'); t.className = 'tag'; t.textContent = 'pending'; c1.append(' ', t); }
+    tr.insertCell().textContent = u.requestedAt && u.requestedAt.toDate ? u.requestedAt.toDate().toLocaleDateString('en-IN') : '';
+    const sel = document.createElement('select');
+    for (const r of ROLES) { const o = document.createElement('option'); o.value = o.textContent = r; o.selected = r === u.role; sel.append(o); }
+    tr.insertCell().append(sel);
+    const btn = document.createElement('button'); btn.textContent = 'Save';
+    btn.onclick = async () => {
+      btn.disabled = true;
+      try { await updateDoc(doc(db, COL, u.id), { role: sel.value }); btn.textContent = 'Saved ✓'; }
+      catch (e) { btn.textContent = 'Failed'; btn.title = e.message; }
+      setTimeout(() => { btn.disabled = false; btn.textContent = 'Save'; }, 1500);
+    };
+    tr.insertCell().append(btn);
+  }
+  show('admin');
+}
+</script>
+</body></html>
