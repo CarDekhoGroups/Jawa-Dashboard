@@ -338,7 +338,10 @@ def main():
                      "document.getElementById('genDate').textContent = " + json.dumps('Data as of ' + today.strftime('%d %b %Y, %H:%M IST')) + ';', app, count=1)
     assert n == 1, 'genDate line not found in app.js'
     ch, cdata, capp = make_client(shell, DATA, app)
-    auth_on = os.environ.get('JAWA_AUTH', '').lower() != 'off'
+    # JAWA_AUTH: '' = built-in email sign-in (auth.js); 'off' = outer login (Cloudflare Access);
+    # 'sso' = served by Vercel behind Google sign-in (site/ gate); sso.js draws the user chip
+    auth_mode = os.environ.get('JAWA_AUTH', '').lower()
+    auth_on = auth_mode not in ('off', 'sso')
     build_id = today.strftime('%Y%m%d%H%M%S'); built = today.strftime('%d %b %H:%M IST')
     repo = os.environ.get('GITHUB_REPOSITORY', 'yashtayal-a11y/Jawa-Dashboard')
     rjs = (open(os.path.join(HERE, 'refresh.js'), encoding='utf-8').read().replace('__BUILD_ID__', build_id).replace('__BUILT__', built)
@@ -346,14 +349,19 @@ def main():
     tjs = open(os.path.join(HERE, 'toggle.js'), encoding='utf-8').read()
     REFRESH = '<script>\n' + rjs + '\n</script>\n<script>\n' + tjs + '\n</script>\n'
     data_js = json.dumps(cdata, separators=(',', ':'))
-    if not auth_on:                                            # an outer login (Cloudflare Access) is in place
+    DUMP = '<script>\n' + open(os.path.join(HERE, 'dump.js'), encoding='utf-8').read() + '\n</script>\n'
+    if auth_mode == 'sso':
+        sso = open(os.path.join(HERE, 'sso.js'), encoding='utf-8').read()
+        html = (ch + '<script>\nconst DATA = ' + data_js + ';\n</script>\n<script>\n' + capp + '\n</script>\n' + DUMP +
+                '<script>\n' + sso + '\n</script>\n' + REFRESH + '</body>\n</html>')
+    elif not auth_on:                                          # an outer login (Cloudflare Access) is in place
         html = ch + '<script>\nconst DATA = ' + data_js + ';\n</script>\n<script>\n' + capp + '\n</script>\n' + REFRESH + '</body>\n</html>'
     else:
         # the dashboard script is kept inert (text/plain) and started by auth.js once a user is signed in
         auth = open(os.path.join(HERE, 'auth.js'), encoding='utf-8').read()
         html = (ch + '<script>\nconst DATA = ' + data_js + ';\n</script>\n'
                 '<script type="text/plain" id="jawa-app">\n' + capp.replace('</script', '<\\/script') + '\n</script>\n'
-                '<script>\n' + auth + '\n</script>\n' + REFRESH + '</body>\n</html>')
+                + DUMP + '<script>\n' + auth + '\n</script>\n' + REFRESH + '</body>\n</html>')
     os.makedirs(A.out, exist_ok=True)
     open(os.path.join(A.out, 'client.html'), 'w', encoding='utf-8').write(html)
     os.makedirs(os.path.join(A.out, 'data'), exist_ok=True)

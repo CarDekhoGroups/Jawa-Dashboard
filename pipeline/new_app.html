@@ -5228,6 +5228,12 @@ function App() {
             ),
             loading && ce('div', { className:'spinner' }),
             ce('button', { className:'btn btn-secondary', style:{fontSize:11}, onClick:doFetch, title:'Reload the latest data (rebuilt at 10:30, 14:00, 18:00 and 00:00 IST)' }, '⟳ Refresh'),
+            // Excel Dump (admin / full), like Hero: the lead-level dump lives in the outer page (dump.js), this view runs in its frame
+            (auth.role === 'admin' || auth.role === 'full') && (()=>{ try { return typeof window.parent.jawaExcelDump === 'function'; } catch(e) { return false; } })() &&
+              ce('button', { className:'btn', style:{fontSize:11, background:'#8A5A12', color:'#fff', border:'1px solid #8A5A12', fontWeight:700},
+                title:'Download every lead (all months) as a CSV that opens in Excel',
+                onClick:(e)=>{ const b=e.currentTarget; b.disabled=true; b.textContent='Preparing…';
+                  setTimeout(()=>{ try { window.parent.jawaExcelDump(); } finally { b.disabled=false; b.textContent='↓ Excel Dump'; } }, 50); } }, '↓ Excel Dump'),
             userChip,
           )
         ),
