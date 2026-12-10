@@ -2,13 +2,14 @@ name: Jawa Dashboard Refresh
 
 on:
   schedule:
-    # 10:00 and 16:00 IST. Scheduled runs can lag by hours, so there are two a day.
+    # Backup only. The on-time trigger is Vercel Schedules (site/vercel.json -> site/api/refresh-schedule.js), which
+    # calls workflow_dispatch at 10:00 and 16:00 IST; GitHub's cron often fires 8-14 h late.
     - cron: "30 4 * * *"
     - cron: "30 10 * * *"
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ["pipeline/**", ".github/workflows/deploy.yml"]
+    paths: ["pipeline/**", "site/**", ".github/workflows/deploy.yml"]
 
 concurrency:
   group: jawa-refresh
