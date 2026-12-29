@@ -3,7 +3,7 @@
 Vahan registrations come from the CLPL contribution site (state + city, by month). Its own RTO -> city mapping and its
 BikeDekho -> Vahan city names are kept so a segment city is found under whichever spelling Vahan uses.
 """
-import os, re, json
+import calendar, os, re, json
 
 from payload import normalize_city
 
@@ -38,6 +38,19 @@ def fetch_vahan(prev=None, log=print):
     except Exception as e:
         log(f"vahan: could not read {SRC} ({e}); " + ('using the previous copy' if prev else 'no data'))
         return prev
+
+
+def vahan_month_totals(vahan):
+    """CLPL's total sales per month = its Vahan registrations. -> ({month: total} of complete months, part month or None).
+    Part month: {'m': "Dec'26", 'n': total so far, 'to': '21 Dec'} when Vahan stops before the end of its last month."""
+    if not vahan: return {}, None
+    tot = {m: sum(c[2][i] for c in vahan['cities']) for i, m in enumerate(vahan['months'])}
+    part, thru = None, vahan.get('through') or ''
+    if thru:
+        y, mo, d = map(int, thru.split('-'))
+        last = f"{_MN[mo - 1]}'{y % 100:02d}"
+        if last in tot and d < calendar.monthrange(y, mo)[1]: part = {'m': last, 'n': tot.pop(last), 'to': f'{d} {_MN[mo - 1]}'}
+    return {m: n for m, n in tot.items() if n}, part
 
 
 def tier_lookup(ct):

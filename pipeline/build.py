@@ -25,7 +25,7 @@ sys.path.insert(0, HERE)
 from make_client import make_client
 import gzip
 from payload import build_payload, build_daily
-from segments import fetch_vahan, tier_lookup, build_seg, build_vahan
+from segments import fetch_vahan, tier_lookup, build_seg, build_vahan, vahan_month_totals
 from oemshare import build_oem
 
 MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
@@ -328,10 +328,15 @@ def main():
     # ---- 6. render (client copy: Source / Lead Type already collapsed above)
     shell = open(I('shell.html'), encoding='utf-8').read(); app = open(I('app.js'), encoding='utf-8').read()
     clpl = {k: v for k, v in json.load(open(I('clpl_retails.json'))).items() if not k.startswith('_')}
+    # CLPL totals: Vahan registrations for every complete month it covers (the hand-filled file stopped in Sep'26); the file for earlier months
+    vtot, vpart = vahan_month_totals(live['vahan'])
+    clpl = {**clpl, **vtot}
+    if vpart: clpl.pop(vpart['m'], None)
+    log(f"CLPL totals: {len(vtot)} months from Vahan, {len(clpl) - len(vtot)} from the file; part month: {vpart['m'] + ' to ' + vpart['to'] if vpart else 'none'}")
     a = app.index('const CLPL_RETAILS = {'); b = app.index('};', a) + 2
     app = app[:a] + 'const CLPL_RETAILS = ' + json.dumps(clpl) + ';' + app[b:]
     # reference figures for the New view's City Tiers / OEM Share / Monthly Summary tabs (private: they travel only inside the payload)
-    try: payload['oem'] = payload_u['oem'] = build_oem(meta, payload['maps']['city'], tier_of, app, clpl)
+    try: payload['oem'] = payload_u['oem'] = build_oem(meta, payload['maps']['city'], tier_of, app, clpl, vpart)
     except Exception as e: log(f'WARN OEM share figures not added, those tabs will say so: {e}')
     today = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None) + datetime.timedelta(hours=5, minutes=30)
     period = f"{months[0]}–{months[-1]}"

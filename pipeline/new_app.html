@@ -5332,21 +5332,24 @@ const OemShareTab = React.memo(function OemShareTab({ data, filters, RT, leadsMo
 const MonthSummaryTab = React.memo(function MonthSummaryTab({ data, filters, RT, leadsMode }) {
   const v = useMemo(() => {
     if (!data.oem) return null;
-    const mp = data.maps, clpl = data.oem.clpl || {}, by = mp.lm.map(m => ({ key: m, m, leads: 0, rets: 0, dms: 0, co: 0, clpl: clpl[m] == null ? null : clpl[m] }));
+    const mp = data.maps, clpl = data.oem.clpl || {}, part = data.oem.clpl_part, by = mp.lm.map(m => ({ key: m, m, leads: 0, rets: 0, dms: 0, co: 0, clpl: clpl[m] == null ? null : clpl[m] }));
     jwScan(data, filters, RT, leadsMode, (n, c, d, s, m, li) => { by[li].leads += n; }, (n, c, d, s, pm, li, a, b) => { by[li].rets += n; by[li].dms += a; by[li].co += b; });
     const rows = by.filter(r => r.leads || r.rets).sort((a, b) => monthOrder(b.m) - monthOrder(a.m));
     const sum = (f, a) => a.reduce((x, r) => x + (r[f] || 0), 0), withC = rows.filter(r => r.clpl != null);
     const fin = (r, ret) => ({ ...r, cr: jwPct(r.rets, r.leads), con: r.clpl ? jwPct(ret, r.clpl) : null });
     const T = { m: 'Total' }; for (const f of ['leads', 'rets', 'dms', 'co']) T[f] = sum(f, rows);
     T.clpl = withC.length ? sum('clpl', withC) : null;
-    return { rows: rows.map(r => fin(r, r.rets)), total: fin(T, sum('rets', withC)), lack: rows.filter(r => r.clpl == null).map(r => r.m) };
+    const out = rows.map(r => fin(r, r.rets)), p = part && out.find(r => r.m === part.m && r.clpl == null);
+    if (p) { p.clpl = part.n; p.to = part.to; }      // part month: total so far, no contribution %
+    return { rows: out, total: fin(T, sum('rets', withC)), part: p ? part : null, lack: out.filter(r => r.clpl == null).map(r => r.m) };
   }, [data, filters, RT, leadsMode]);
   if (!v) return ce(JwMissing);
   const cols = [{ k: 'm', l: 'Month', text: 1 }, { k: 'leads', l: 'Leads' }, { k: 'rets', l: 'Retails' }, { k: 'dms', l: 'DMS' }, { k: 'co', l: 'Call Out' }, { k: 'cr', l: 'Conversion', x: 'Conversion %', f: jwP2 },
-    { k: 'clpl', l: 'CLPL retails' }, { k: 'con', l: 'Our contribution', x: 'Our contribution %', f: jwP2, tip: 'Our retails ÷ CLPL’s total retails of the month' }];
+    { k: 'clpl', l: 'CLPL retails (Vahan)', f: (x, r) => (x == null ? '—' : Nf(x) + (r.to ? ' (to ' + r.to + ')' : '')) }, { k: 'con', l: 'Our contribution', x: 'Our contribution %', f: jwP2, tip: 'Our retails ÷ CLPL’s total retails of the month' }];
   return ce('div', null, ce(JwHead, { title: 'Monthly summary: leads, retails, conversion and contribution' }),
     ce(JwTable, { cols, rows: v.rows, total: v.total, file: 'Jawa_Monthly_Summary' }),
-    ce(JwNote, null, 'CLPL retails are totals for all brands and all India, so the contribution reads lower when a filter is applied. ' +
+    ce(JwNote, null, 'CLPL retails are Vahan registrations of Jawa, Yezdi and BSA from Jan\'26, and CLPL’s own figures before that. They are all-India totals, so the contribution reads lower when a filter is applied. ' +
+      (v.part ? v.part.m + ' is on Vahan only to ' + v.part.to + ', so its contribution % appears once the month is complete. ' : '') +
       (v.lack.length ? 'No CLPL figure yet for: ' + v.lack.join(', ') + '. Those months are left out of the total contribution.' : '')));
 });
 

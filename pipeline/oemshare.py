@@ -1,7 +1,7 @@
 """Reference figures for the New view's City Tiers, OEM Share and Monthly Summary tabs (moved over from the Old view).
 
 This repo is public, so no figure is written here: dealer tiers / OEM contribution come from the private dealer list, the OEM model mix from
-the private Old-view script (app.js) and CLPL's retails from clpl_retails.json. They reach the page only inside the payload, behind sign-in.
+the private Old-view script (app.js) and CLPL's totals from Vahan (older months: clpl_retails.json). They reach the page only inside the payload, behind sign-in.
 """
 import re
 
@@ -17,7 +17,7 @@ def _js_numbers(app, name):
     return {k: float(v) for k, v in re.findall(r"'([^']+)'\s*:\s*([\d.]+)", m.group(1))}
 
 
-def build_oem(dealer_meta, cities, tier_of, app, clpl):
+def build_oem(dealer_meta, cities, tier_of, app, clpl, clpl_part=None):
     """dealer_meta: [name, city, state, city tier, OEM tier or None, OEM contribution 0..1] per dealer code; cities: payload city names;
     tier_of: city -> segment name (segments.tier_lookup), for cities that are not in the dealer list."""
     tidx = {k: i for i, k in enumerate(TIER_KEYS)}
@@ -35,4 +35,5 @@ def build_oem(dealer_meta, cities, tier_of, app, clpl):
     return {'city_tier': ctier, 'dealers': [[c, n, t, round(s, 8)] for (c, n), (t, s, _m) in dealers.items()],
             'model_now': _js_numbers(app, 'OEM_MODEL_SHARE_NUM'), 'model_pre': _js_numbers(app, 'OEM_PRE_JAN_VOLUME'),
             'split': split.group(1) if split else "Jan'26",
-            'tier_target': [_js_numbers(app, 'TIER_TARGET_RETAIL_SHARE').get(k) for k in TIER_KEYS], 'clpl': clpl}
+            'tier_target': [_js_numbers(app, 'TIER_TARGET_RETAIL_SHARE').get(k) for k in TIER_KEYS], 'clpl': clpl,
+            'clpl_part': clpl_part}          # month Vahan covers only in part: total so far, no contribution % yet
