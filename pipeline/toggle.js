@@ -1,6 +1,6 @@
 /* Old / New dashboard switch. "Old" is this page; "New" is new.html (TVS-style lead-disposition dashboards) in a frame.
    The switch only appears when new.html is actually published next to this page.
-   NEW_ONLY (new_only in build.py, off): when on, only New is shown, without the switch or the
+   NEW_ONLY (new_only in build.py, on for the live site since 29 Dec 2026): only New is shown, without the switch or the
    floating buttons (they are in New's header). This page still loads underneath: the Excel Dump reads its data. If new.html is
    missing, this page is shown as before. */
 (function () {

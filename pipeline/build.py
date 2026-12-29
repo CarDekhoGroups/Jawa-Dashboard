@@ -351,7 +351,7 @@ def main():
     rjs = (open(os.path.join(HERE, 'refresh.js'), encoding='utf-8').read().replace('__BUILD_ID__', build_id).replace('__BUILT__', built)
            .replace('__RUN_URL__', f'https://github.com/{repo}/actions/workflows/deploy.yml').replace('__AUTH_ON__', 'true' if auth_on else 'false'))
     run_url = f'https://github.com/{repo}/actions/workflows/deploy.yml'
-    new_only = False                   # True = only the New dashboard, no Old / New switch
+    new_only = auth_mode == 'sso'      # live site: only the New dashboard, no Old / New switch (set to False to bring Old back)
     tjs = open(os.path.join(HERE, 'toggle.js'), encoding='utf-8').read().replace('__NEW_ONLY__', 'true' if new_only else 'false')
     if new_only:                       # keep this page covered while it loads under New (toggle.js uncovers it if New is missing)
         assert ch.count('<html') == 1 and ch.count('</head>') == 1
