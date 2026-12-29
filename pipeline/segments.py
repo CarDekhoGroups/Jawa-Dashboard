@@ -3,28 +3,23 @@
 Vahan registrations come from the CLPL contribution site (state + city, by month). Its own RTO -> city mapping and its
 BikeDekho -> Vahan city names are kept so a segment city is found under whichever spelling Vahan uses.
 """
-import re, json, urllib.request
+import os, re, json
 
 from payload import normalize_city
 
-SITE = 'https://bd-contribution-site.vercel.app/clpl'
+# Copy of the site's Vahan data. The site needs sign-in, so the build cannot read it; BD Contribution's
+# push_vahan_to_dashboards.py commits this file after every update there.
+SRC = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'vahan_clpl.json')
 TIERS = ['Top 40 Cities', 'Next 40 Cities', 'Rest of India']
 _MN = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 
 
-def _iso(txt):
-    d, m, y = txt.split()
-    return f"{int(y):04d}-{_MN.index(m[:3].title()) + 1:02d}-{int(d):02d}"
-
-
 def fetch_vahan(prev=None, log=print):
-    """Compact copy of the site's data: months, Vahan registrations per (state, city), BikeDekho -> Vahan city names.
-    Falls back to the previous run's copy when the site cannot be read."""
+    """Compact copy of that data: months, Vahan registrations per (state, city), BikeDekho -> Vahan city names.
+    Falls back to the previous run's copy when the file cannot be read or is older."""
     try:
-        req = urllib.request.Request(SITE, headers={'User-Agent': 'Mozilla/5.0 (compatible; jawa-dashboard-build)'})
-        h = urllib.request.urlopen(req, timeout=90).read().decode('utf-8', 'replace')
-        D = json.loads(re.search(r'<script[^>]*id="data"[^>]*>(.*?)</script>', h, re.S).group(1))
-        bdc, rtos = D['bdc'], D['rtos']
+        with open(SRC, encoding='utf-8') as fh: F = json.load(fh)
+        D = F['V']; bdc, rtos = D['bdc'], D['rtos']
         linked = {(b[0], b[2]) for b in bdc if not b[2].startswith('Rest of')}
         eff = [(r[0], r[3] if (r[0], r[3]) in linked else 'Rest of ' + r[0]) for r in rtos]
         nm = len(D['months'])
@@ -32,16 +27,16 @@ def fetch_vahan(prev=None, log=print):
         for i, mo, f, v in D['rv']:
             regs.setdefault(eff[i], [0] * nm)[mo] += v
         months = [f"{_MN[int(m[5:7]) - 1]}'{m[2:4]}" for m in D['months']]
-        txt = re.sub(r'<[^>]+>', ' ', h)
-        mm = re.search(r'Data\s+(\d{1,2}\s+\w{3}\s+\d{4})\D{1,12}?(\d{1,2}\s+\w{3}\s+\d{4})\D{1,12}?Last updated\s+(\d{1,2}\s+\w{3}\s+\d{4})', txt)
-        dates = [_iso(x) for x in mm.groups()] if mm else [None, None, None]
-        out = {'asof': D.get('generated', ''), 'months': months, 'from': dates[0], 'through': dates[1], 'updated': dates[2],
+        out = {'asof': F['updated'], 'months': months, 'from': F['from'], 'through': F['through'], 'updated': F['updated'],
                'cities': [[st, c, v] for (st, c), v in sorted(regs.items())],
                'bd': [[b[1], b[0], b[2]] for b in bdc]}
-        log(f"vahan: {sum(sum(v) for v in regs.values()):,} registrations, {len(regs)} cities, {months[0]}..{months[-1]}")
+        if prev and (prev.get('through') or '') > out['through']:
+            log(f"vahan: the file ends {out['through']}, the previous copy {prev['through']}; using the previous copy")
+            return prev
+        log(f"vahan: {sum(sum(v) for v in regs.values()):,} registrations, {len(regs)} cities, {months[0]}..{months[-1]}, to {out['through']}")
         return out
     except Exception as e:
-        log(f"vahan: could not read {SITE} ({e}); " + ('using the previous copy' if prev else 'no data'))
+        log(f"vahan: could not read {SRC} ({e}); " + ('using the previous copy' if prev else 'no data'))
         return prev
 
 
