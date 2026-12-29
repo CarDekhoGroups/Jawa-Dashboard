@@ -15,7 +15,8 @@
     return e;
   }
 
-  fetch('/api/session', { credentials: 'same-origin', cache: 'no-store' })
+  window.jawaSession = fetch('/api/session', {   // toggle.js waits for this, so the New view opens knowing the role
+     credentials: 'same-origin', cache: 'no-store' })
     .then(function (r) { return r.ok ? r.json() : null; })
     .then(function (s) {
       if (!s || !s.email) return;

@@ -1,4 +1,5 @@
 <!DOCTYPE html>
+<!-- Based on TVS-LDR-Dashboard index.html at f3cb537 (15 Dec 2026). To take later TVS changes: 3-way merge with that version as the base. -->
 <html lang="en">
 <head>
 <meta charset="UTF-8">
@@ -1000,6 +1001,76 @@ const MultiSelect = React.memo(function MultiSelect({ label, options, selected, 
   );
 });
 
+// Brand (TVS's Segment filter): the first word of the model name - Jawa 350 -> Jawa, Yezdi Roadster -> Yezdi, BSA Gold Star -> BSA.
+const SEGMENTS = ['Jawa', 'Yezdi', 'BSA'];
+function segmentModels(seg, allModels) { return allModels.filter(m => String(m).split(' ')[0].toUpperCase() === seg.toUpperCase()); }
+function applySegment(f, allModels) {
+  const seg = f.segments;
+  if (seg === FILTER_CLEARED) return { ...f, models: FILTER_CLEARED, purchasedModels: FILTER_CLEARED };   // None selected: nothing
+  if (!seg || seg.size === 0) return f;
+  const names = new Set();
+  for (const sg of seg) segmentModels(sg, [...new Set(allModels)]).forEach(m => names.add(m));
+  const meet = cur => {
+    if (cur === FILTER_CLEARED) return FILTER_CLEARED;
+    const out = (!cur || cur.size === 0) ? new Set(names) : new Set([...cur].filter(m => names.has(m)));
+    return out.size ? out : FILTER_CLEARED;
+  };
+  return { ...f, models: meet(f.models), purchasedModels: meet(f.purchasedModels) };
+}
+
+// Financial-year shortcut for the Month filter (Indian FY: Apr-Mar; FY27 = Apr'26 to Mar'27). It just selects the months of the chosen FY(s).
+function fyOfMonth(m) {
+  const mt = String(m).match(/([A-Za-z]+)'(\d+)/); if (!mt) return null;
+  const idx = MONTHS.indexOf(mt[1]); if (idx < 0) return null;
+  const yy = parseInt(mt[2], 10);
+  return 'FY' + String((idx >= 3 ? yy + 1 : yy) % 100).padStart(2, '0');
+}
+const FYSelect = React.memo(function FYSelect({ months, selectedMonths, onChange }) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef();
+  useEffect(() => {
+    function hdl(e) { if (ref.current && !ref.current.contains(e.target)) setOpen(false); }
+    document.addEventListener('mousedown', hdl);
+    return () => document.removeEventListener('mousedown', hdl);
+  }, []);
+  const fys = useMemo(() => {   // FY label -> its months present in the Month filter
+    const m = new Map();
+    for (const mo of months) { const f = fyOfMonth(mo); if (f) { if (!m.has(f)) m.set(f, []); m.get(f).push(mo); } }
+    return [...m.entries()].sort((a, b) => b[0].localeCompare(a[0]));
+  }, [months]);
+  const real = selectedMonths && selectedMonths !== FILTER_CLEARED && selectedMonths.size > 0;
+  const full = new Set(real ? fys.filter(([, ms]) => ms.every(x => selectedMonths.has(x))).map(([f]) => f) : []);
+  const coveredCount = real ? fys.reduce((n, [f, ms]) => n + (full.has(f) ? ms.length : 0), 0) : 0;
+  const custom = real && coveredCount !== selectedMonths.size;   // months were hand-picked in the Month filter
+  function apply(set) {
+    if (set.size === 0) { onChange(new Set()); return; }
+    const out = new Set();
+    for (const [f, ms] of fys) if (set.has(f)) ms.forEach(x => out.add(x));
+    onChange(out);
+  }
+  function toggle(f) { const n = new Set(custom ? [] : full); if (n.has(f)) n.delete(f); else n.add(f); apply(n); }
+  const isAll = !real && selectedMonths !== FILTER_CLEARED;
+  return ce('div', { style: { position: 'relative' }, ref },
+    ce('button', { className: 'ms-btn' + (open ? ' open' : ''), onClick: () => setOpen(p => !p), title: 'Financial year (Apr to Mar): selects its months in the Month filter' },
+      'FY',
+      isAll ? ce('span', { style: { color: '#94A3B8', fontSize: 10 } }, 'All ▾')
+        : custom ? ce('span', { style: { color: '#64748B', fontSize: 10 } }, 'Custom ▾')
+        : selectedMonths === FILTER_CLEARED ? ce('span', { style: { color: '#64748B', fontSize: 10 } }, 'None ▾')
+        : ce('span', { className: 'ms-count' }, full.size),
+      isAll || selectedMonths === FILTER_CLEARED || custom ? null : ce('span', { style: { color: '#94A3B8', fontSize: 10 } }, '\u25BE')),
+    open && ce('div', { className: 'ms-dropdown' },
+      ce('div', { className: 'ms-dropdown-header' },
+        ce('span', { style: { fontSize: 10, fontWeight: 700, color: '#475569', textTransform: 'uppercase', letterSpacing: '.06em' } }, 'Financial year'),
+        ce('button', { onClick: () => { onChange(new Set()); setOpen(false); }, style: { fontSize: 10, background: 'none', border: 'none', color: '#B8741A', cursor: 'pointer', fontWeight: 700 } }, 'All')),
+      ce('div', { className: 'ms-dropdown-list' },
+        fys.map(([f, ms]) => {
+          const ord = ms.slice().sort((a, b) => monthOrder(a) - monthOrder(b));
+          return ce('label', { key: f, className: 'ms-option' },
+            ce('input', { type: 'checkbox', checked: !custom && full.has(f), onChange: () => toggle(f) }),
+            ce('span', null, f, ce('span', { style: { color: '#94A3B8', fontSize: 10, marginLeft: 6 } }, ord[0] + ' – ' + ord[ord.length - 1])));
+        }))));
+});
+
 /* ════════════════════════════════════════════════════════════════════
    DIMENSION GRID WITH EXPAND/COLLAPSE SOURCE GROUPS + CONTRIB%
    agg        : { grand, grandSrc, dimAggs }
@@ -1583,6 +1654,10 @@ const SourceTab = React.memo(function SourceTab({ data, filters, months, RT, pmM
   const univ = univRaw || [];
   const csm  = csmRaw  || [];
   const getLR = useMemo(() => makeLR(data.rt_cols, RT), [data.rt_cols, RT]);
+  // DMS / VOC (Call Out) retail split. Present only in the new payload format
+  // ([..., L, R_all, R_dms, R_co]); rendered as their own columns beside Retail.
+  const showRT = !!data.rt_cols;
+  const getDC  = useMemo(() => showRT ? (row => [row[row.length-2], row[row.length-1]]) : (() => [0,0]), [showRT]);
   const hasCityF = !!(filters.cities && filters.cities.size > 0 && maps.city);
 
   const renderMonth = useCallback((M) => {
@@ -1590,7 +1665,7 @@ const SourceTab = React.memo(function SourceTab({ data, filters, months, RT, pmM
     const univF = makeUnivFilter(filters);
     const pmRI = RT === 'dms' ? 1 : RT === 'co' ? 2 : 0;
     const bySrc = new Map();
-    let gL=0, gR=0;
+    let gL=0, gR=0, gRd=0, gRc=0;
     if (univF) {
       const seenRT = new Set();
       for (const row of univ) {
@@ -1599,13 +1674,14 @@ const SourceTab = React.memo(function SourceTab({ data, filters, months, RT, pmM
         if (!allS && !filters.sources.has(src)) continue;
         if (!univF(row, maps)) continue;
         const [l, r_raw] = getLR(row);
-        let r = 0;
+        const [rd_raw, rc_raw] = getDC(row);
+        let r = 0, rd = 0, rc = 0;
         if (pmMaps) {
           const rtKey = row[0]+'|'+row[1]+'|'+row[4];
-          if (!seenRT.has(rtKey)) { seenRT.add(rtKey); const v = pmMaps.miSiLi.get(rtKey); r = v ? v[pmRI] : 0; }
-        } else { r = r_raw; }
-        gL+=l; gR+=r;
-        const c = bySrc.get(src)||[0,0]; c[0]+=l; c[1]+=r; bySrc.set(src,c);
+          if (!seenRT.has(rtKey)) { seenRT.add(rtKey); const v = pmMaps.miSiLi.get(rtKey); r = v ? v[pmRI] : 0; rd = v ? v[1] : 0; rc = v ? v[2] : 0; }
+        } else { r = r_raw; rd = rd_raw; rc = rc_raw; }
+        gL+=l; gR+=r; gRd+=rd; gRc+=rc;
+        const c = bySrc.get(src)||[0,0,0,0]; c[0]+=l; c[1]+=r; c[2]+=rd; c[3]+=rc; bySrc.set(src,c);
       }
     } else if (hasCityF && csm.length > 0) {
       // city-only filter — PM overlay not applied (no PM dim in csm)
@@ -1616,8 +1692,9 @@ const SourceTab = React.memo(function SourceTab({ data, filters, months, RT, pmM
         const src = maps.src[row[1]];
         if (!allS && !filters.sources.has(src)) continue;
         const [l,r] = getLR(row);
-        gL+=l; gR+=r;
-        const c = bySrc.get(src)||[0,0]; c[0]+=l; c[1]+=r; bySrc.set(src,c);
+        const [rd, rc] = getDC(row);
+        gL+=l; gR+=r; gRd+=rd; gRc+=rc;
+        const c = bySrc.get(src)||[0,0,0,0]; c[0]+=l; c[1]+=r; c[2]+=rd; c[3]+=rc; bySrc.set(src,c);
       }
     } else {
       for (const row of sm) {
@@ -1625,10 +1702,13 @@ const SourceTab = React.memo(function SourceTab({ data, filters, months, RT, pmM
         const src = maps.src[row[0]];
         if (!allS && !filters.sources.has(src)) continue;
         const [l, r_raw] = getLR(row);
+        const [rd_raw, rc_raw] = getDC(row);
         const pmOv = pmMaps && pmMaps.siLi.get(row[0]+'|'+row[1]);
-        const r = pmOv ? pmOv[pmRI] : (pmMaps ? 0 : r_raw);
-        gL+=l; gR+=r;
-        const c = bySrc.get(src)||[0,0]; c[0]+=l; c[1]+=r; bySrc.set(src,c);
+        const r  = pmOv ? pmOv[pmRI] : (pmMaps ? 0 : r_raw);
+        const rd = pmOv ? pmOv[1]    : (pmMaps ? 0 : rd_raw);
+        const rc = pmOv ? pmOv[2]    : (pmMaps ? 0 : rc_raw);
+        gL+=l; gR+=r; gRd+=rd; gRc+=rc;
+        const c = bySrc.get(src)||[0,0,0,0]; c[0]+=l; c[1]+=r; c[2]+=rd; c[3]+=rc; bySrc.set(src,c);
       }
     }
     if (gL === 0 && gR === 0) return null;
@@ -1643,17 +1723,19 @@ const SourceTab = React.memo(function SourceTab({ data, filters, months, RT, pmM
               ce('th',{className:'left',style:{minWidth:160}},'Source'),
               ce('th',null,'Leads'),
               ce('th',null,'Retail'),
+              ...(showRT?[ce('th',{style:{color:'#7C3AED'}},'DMS'),ce('th',{style:{color:'#0891B2'}},'VOC')]:[]),
               ce('th',null,'Contrib%'),
               ce('th',null,'L2R%'),
             )
           ),
           ce('tbody', null,
-            ...sorted.map(([src,[l,r]]) => {
+            ...sorted.map(([src,[l,r,rd,rc]]) => {
               const tot = fin(l,r);
               return ce('tr',{key:src},
                 ce('td',{className:'label'},src),
                 ce('td',null,Nf(tot.l)),
                 ce('td',{style:{color:'#B8741A',fontWeight:700}},Nf(tot.r)),
+                ...(showRT?[ce('td',{style:{color:'#7C3AED'}},Nf(rd)),ce('td',{style:{color:'#0891B2'}},Nf(rc))]:[]),
                 ce('td',null,gL>0?Pf(tot.l/gL*100):'—'),
                 ce('td',{style:{color:'#D97706',fontWeight:700}},tot.l2r>0?Pf(tot.l2r):'—'),
               );
@@ -1662,6 +1744,7 @@ const SourceTab = React.memo(function SourceTab({ data, filters, months, RT, pmM
               ce('td',{className:'label',style:{color:'#1A237E'}},'∑ Grand Total'),
               ce('td',null,Nf(grand.l)),
               ce('td',{style:{color:'#B8741A',fontWeight:700}},Nf(grand.r)),
+              ...(showRT?[ce('td',{style:{color:'#7C3AED'}},Nf(gRd)),ce('td',{style:{color:'#0891B2'}},Nf(gRc))]:[]),
               ce('td',null,'100.0%'),
               ce('td',{style:{color:'#D97706',fontWeight:700}},grand.l2r>0?Pf(grand.l2r):'—'),
             )
@@ -1669,12 +1752,12 @@ const SourceTab = React.memo(function SourceTab({ data, filters, months, RT, pmM
         )
       )
     );
-  }, [sm, csm, univ, maps, filters, getLR, hasCityF, pmMaps, RT]);
+  }, [sm, csm, univ, maps, filters, getLR, getDC, showRT, hasCityF, pmMaps, RT]);
 
   const crossMonthTotals = useMemo(() => {
     const allS = !filters.sources || filters.sources.size === 0;
     const univF = makeUnivFilter(filters);
-    let gL=0, gR=0;
+    let gL=0, gR=0, gRd=0, gRc=0;
     const mSet = new Set(months);
     const bySrc = new Map();
     const pmRI = RT === 'dms' ? 1 : RT === 'co' ? 2 : 0;
@@ -1686,13 +1769,15 @@ const SourceTab = React.memo(function SourceTab({ data, filters, months, RT, pmM
         if (!allS && !filters.sources.has(src)) continue;
         if (!univF(row, maps)) continue;
         const [l,r_raw] = getLR(row);
-        let r = r_raw;
+        const [rd_raw, rc_raw] = getDC(row);
+        let r = r_raw, rd = rd_raw, rc = rc_raw;
         if (pmMaps) {   // same Purch. Model rule as the per-month cards below
           const rtKey = row[0]+'|'+row[1]+'|'+row[4];
-          if (!seenRT.has(rtKey)) { seenRT.add(rtKey); const v = pmMaps.miSiLi.get(rtKey); r = v ? v[pmRI] : 0; } else r = 0;
+          if (!seenRT.has(rtKey)) { seenRT.add(rtKey); const v = pmMaps.miSiLi.get(rtKey); r = v ? v[pmRI] : 0; rd = v ? v[1] : 0; rc = v ? v[2] : 0; }
+          else { r = 0; rd = 0; rc = 0; }
         }
-        gL+=l; gR+=r;
-        const c=bySrc.get(src)||[0,0]; c[0]+=l; c[1]+=r; bySrc.set(src,c);
+        gL+=l; gR+=r; gRd+=rd; gRc+=rc;
+        const c=bySrc.get(src)||[0,0,0,0]; c[0]+=l; c[1]+=r; c[2]+=rd; c[3]+=rc; bySrc.set(src,c);
       }
     } else if (hasCityF && csm.length > 0) {
       for (const row of csm) {
@@ -1701,8 +1786,8 @@ const SourceTab = React.memo(function SourceTab({ data, filters, months, RT, pmM
         if (!filters.cities.has(city)) continue;
         const src = maps.src[row[1]];
         if (!allS && !filters.sources.has(src)) continue;
-        const [l,r] = getLR(row); gL+=l; gR+=r;
-        const c=bySrc.get(src)||[0,0]; c[0]+=l; c[1]+=r; bySrc.set(src,c);
+        const [l,r] = getLR(row); const [rd,rc] = getDC(row); gL+=l; gR+=r; gRd+=rd; gRc+=rc;
+        const c=bySrc.get(src)||[0,0,0,0]; c[0]+=l; c[1]+=r; c[2]+=rd; c[3]+=rc; bySrc.set(src,c);
       }
     } else {
       for (const row of sm) {
@@ -1710,15 +1795,18 @@ const SourceTab = React.memo(function SourceTab({ data, filters, months, RT, pmM
         const src = maps.src[row[0]];
         if (!allS && !filters.sources.has(src)) continue;
         const [l,r_raw] = getLR(row);
+        const [rd_raw, rc_raw] = getDC(row);
         const pmOv = pmMaps && pmMaps.siLi.get(row[0]+'|'+row[1]);
-        const r = pmOv ? pmOv[pmRI] : (pmMaps ? 0 : r_raw);
-        gL+=l; gR+=r;
-        const c=bySrc.get(src)||[0,0]; c[0]+=l; c[1]+=r; bySrc.set(src,c);
+        const r  = pmOv ? pmOv[pmRI] : (pmMaps ? 0 : r_raw);
+        const rd = pmOv ? pmOv[1]    : (pmMaps ? 0 : rd_raw);
+        const rc = pmOv ? pmOv[2]    : (pmMaps ? 0 : rc_raw);
+        gL+=l; gR+=r; gRd+=rd; gRc+=rc;
+        const c=bySrc.get(src)||[0,0,0,0]; c[0]+=l; c[1]+=r; c[2]+=rd; c[3]+=rc; bySrc.set(src,c);
       }
     }
     const sorted = [...bySrc.entries()].sort((a,b)=>b[1][0]-a[1][0]);
-    return { l:gL, r:gR, l2r:gL>0?gR/gL*100:0, sorted };
-  }, [sm, csm, univ, maps, filters, getLR, hasCityF, months, pmMaps, RT]);
+    return { l:gL, r:gR, rd:gRd, rc:gRc, l2r:gL>0?gR/gL*100:0, sorted };
+  }, [sm, csm, univ, maps, filters, getLR, getDC, hasCityF, months, pmMaps, RT]);
 
   return ce('div', {className:'fade-up'},
     crossMonthTotals.l > 0 && ce('div', { className:'card', style:{padding:'16px 18px',marginBottom:14,borderTop:'3px solid #5A3E1A'} },
@@ -1728,15 +1816,17 @@ const SourceTab = React.memo(function SourceTab({ data, filters, months, RT, pmM
           ce('thead', null, ce('tr', null,
             ce('th',{className:'left',style:{minWidth:160}},'Source'),
             ce('th',null,'Leads'), ce('th',null,'Retail'),
+            ...(showRT?[ce('th',{style:{color:'#7C3AED'}},'DMS'),ce('th',{style:{color:'#0891B2'}},'VOC')]:[]),
             ce('th',null,'Contrib%'), ce('th',null,'L2R%'),
           )),
           ce('tbody', null,
-            ...crossMonthTotals.sorted.map(([src,[l,r]]) => {
+            ...crossMonthTotals.sorted.map(([src,[l,r,rd,rc]]) => {
               const tot=fin(l,r);
               return ce('tr',{key:src},
                 ce('td',{className:'label'},src),
                 ce('td',null,Nf(tot.l)),
                 ce('td',{style:{color:'#B8741A',fontWeight:700}},Nf(tot.r)),
+                ...(showRT?[ce('td',{style:{color:'#7C3AED'}},Nf(rd)),ce('td',{style:{color:'#0891B2'}},Nf(rc))]:[]),
                 ce('td',null,crossMonthTotals.l>0?Pf(tot.l/crossMonthTotals.l*100):'—'),
                 ce('td',{style:{color:'#D97706',fontWeight:700}},tot.l2r>0?Pf(tot.l2r):'—'),
               );
@@ -1745,6 +1835,7 @@ const SourceTab = React.memo(function SourceTab({ data, filters, months, RT, pmM
               ce('td',{className:'label',style:{color:'#1A237E'}},'∑ Grand Total'),
               ce('td',null,Nf(crossMonthTotals.l)),
               ce('td',{style:{color:'#B8741A',fontWeight:700}},Nf(crossMonthTotals.r)),
+              ...(showRT?[ce('td',{style:{color:'#7C3AED'}},Nf(crossMonthTotals.rd)),ce('td',{style:{color:'#0891B2'}},Nf(crossMonthTotals.rc))]:[]),
               ce('td',null,'100.0%'),
               ce('td',{style:{color:'#D97706',fontWeight:700}},crossMonthTotals.l2r>0?Pf(crossMonthTotals.l2r):'—'),
             )
@@ -2420,9 +2511,9 @@ const FilterBar = React.memo(function FilterBar({ data, filters, onFiltersChange
   }, [data.disp, data.pmr, data.u_pmr, maps, tab]);
 
   function set(key, val) { onFiltersChange({ ...filters, [key]: val }); }
-  function reset() { onFiltersChange({ months: new Set(), leadTypes: new Set(), sources: new Set(), models: new Set(), states: new Set(), cities: new Set(), purchasedModels: new Set() }); setRT('all'); }
+  function reset() { onFiltersChange({ months: new Set(), segments: new Set(), leadTypes: new Set(), sources: new Set(), models: new Set(), states: new Set(), cities: new Set(), purchasedModels: new Set() }); setRT('all'); }
 
-  const hasAnyFilter = [filters.months, filters.leadTypes, filters.sources, filters.models, filters.states, filters.cities, filters.purchasedModels]
+  const hasAnyFilter = [filters.months, filters.segments, filters.leadTypes, filters.sources, filters.models, filters.states, filters.tiers, filters.cities, filters.purchasedModels]
     .some(s => s && s.size > 0) || RT !== 'all';
 
   const rtBtn = (val, label) => ce('button', {
@@ -2437,11 +2528,14 @@ const FilterBar = React.memo(function FilterBar({ data, filters, onFiltersChange
   }, label);
 
   return ce('div', { className:'filter-bar' },
+    ce(FYSelect, { months, selectedMonths: filters.months, onChange: v => set('months', v) }),
     ce(MultiSelect, { label:'Month',     options:months,    selected:filters.months,    onChange: v => set('months', v) }),
+    ce(MultiSelect, { label:'Brand',     options:SEGMENTS,  selected:filters.segments||new Set(), onChange: v => set('segments', v) }),
     !viewerMode && ce(MultiSelect, { label:'Lead Type', options:leadTypes, selected:filters.leadTypes, onChange: v => set('leadTypes', v) }),
     !viewerMode && ce(MultiSelect, { label:'Source',    options:sources,   selected:filters.sources,   onChange: v => set('sources', v) }),
     ce(MultiSelect, { label:'Model',     options:models,    selected:filters.models,    onChange: v => set('models', v) }),
     ce(MultiSelect, { label:'State',     options:states,    selected:filters.states,    onChange: v => set('states', v) }),
+    data.oem && ce(MultiSelect, { label:'City Tier', options:JW_TIERS, selected:filters.tiers||new Set(), onChange: v => set('tiers', v) }),
     cities.length > 0 && ce(MultiSelect, { label:'City', options:cities, selected:filters.cities, onChange: v => set('cities', v) }),
     purchasedModels.length > 0 && ce(MultiSelect, { label:'Purch. Model', options:purchasedModels, selected:filters.purchasedModels||new Set(), onChange: v => set('purchasedModels', v) }),
     data.rt_cols && tab !== 'pivot' && ce('div', { style:{display:'flex',alignItems:'center',background:'#F1F5F9',borderRadius:20,padding:'2px',border:'1px solid #E2E8F0',gap:2,flexShrink:0} },
@@ -3943,6 +4037,23 @@ const DailyTab = React.memo(function DailyTab({ data, filters, months, RT, leads
   useEffect(() => { if (opts.length && !opts.includes(sel)) setSel(opts[0]); }, [opts]);
   const idx = opts.indexOf(sel);
 
+  // Optional date range (overrides the single month): either end may be left empty (then it is a single day).
+  const [rangeFrom, setRangeFrom] = useState('');
+  const [rangeTo, setRangeTo] = useState('');
+  const rg = useMemo(() => { const f = rangeFrom || rangeTo, t = rangeTo || rangeFrom; if (!f) return null; return f <= t ? [f, t] : [t, f]; }, [rangeFrom, rangeTo]);
+  const rgInt = rg ? [+rg[0].replace(/-/g, ''), +rg[1].replace(/-/g, '')] : null;
+  const inPeriod = d => d >= rgInt[0] && d <= rgInt[1];
+  const periodTxt = rg ? (rg[0] === rg[1] ? rg[0] : rg[0] + ' to ' + rg[1]) : sel;
+  const dayLbl = x => (rg ? x.d + ' ' + MONTHS[x.mo - 1] + (rg[0].slice(0, 4) !== rg[1].slice(0, 4) ? ' ' + String(x.yr).slice(2) : '') : String(x.d));
+  const pickMonth = m => { setRangeFrom(''); setRangeTo(''); setSel(m); };
+  const bounds = useMemo(() => {
+    let lo = null, hi = null;
+    opts.forEach(m => { const x = /([A-Za-z]+)'(\d+)/.exec(m); if (!x) return; const a = (2000 + +x[2]) * 100 + MONTHS.indexOf(x[1]) + 1; if (lo === null || a < lo) lo = a; if (hi === null || a > hi) hi = a; });
+    if (lo === null) return ['', ''];
+    const e = new Date(Math.floor(hi / 100), hi % 100, 0).getDate();
+    return [Math.floor(lo / 100) + '-' + String(lo % 100).padStart(2, '0') + '-01', Math.floor(hi / 100) + '-' + String(hi % 100).padStart(2, '0') + '-' + String(e).padStart(2, '0')];
+  }, [opts]);
+
   // Full-granularity daily detail (city / purchased model) for the latest 4 months, loaded on demand (admin tab only).
   const [daily, setDaily] = useState(null);
   useEffect(() => {
@@ -4016,6 +4127,39 @@ const DailyTab = React.memo(function DailyTab({ data, filters, months, RT, leads
       return { L, Rd, Rc, uL, uRd, uRc, exact: false };
     };
 
+    if (rg) {
+      const sD = RT !== 'co', sC = RT !== 'dms';
+      const days0 = []; let exactAll = true;
+      let y = +rg[0].slice(0, 4), m = +rg[0].slice(5, 7);
+      const ey = +rg[1].slice(0, 4), em = +rg[1].slice(5, 7);
+      while (y * 100 + m <= ey * 100 + em) {
+        if (opts.includes(MONTHS[m - 1] + "'" + String(y).slice(2))) {
+          const sdim = new Date(y, m, 0).getDate();
+          const c = calc(y * 100 + m, sdim);
+          if (c) {
+            if (!c.exact) exactAll = false;
+            for (let i = 0; i < sdim; i++) {
+              const iso = y + '-' + String(m).padStart(2, '0') + '-' + String(i + 1).padStart(2, '0');
+              if (iso < rg[0] || iso > rg[1]) continue;
+              const rd0 = sD ? c.Rd[i] : 0, rc0 = sC ? c.Rc[i] : 0;
+              days0.push({ d: i + 1, yr: y, mo: m, wd: WD[new Date(y, m - 1, i + 1).getDay()], l: c.L[i], rd: rd0, rc: rc0, r: rd0 + rc0,
+                           l2r: c.L[i] > 0 ? (rd0 + rc0) / c.L[i] * 100 : 0 });
+            }
+          }
+        }
+        m++; if (m > 12) { m = 1; y++; }
+      }
+      if (!days0.length) return null;
+      let lastI = -1, lastLI = -1;
+      days0.forEach((x, i) => { if (x.l > 0 || x.rd > 0 || x.rc > 0) lastI = i; if (x.l > 0) lastLI = i; });
+      const sh = days0.slice(0, lastI + 1);
+      const gL = sh.reduce((a, x) => a + x.l, 0), gRd = sh.reduce((a, x) => a + x.rd, 0), gRc = sh.reduce((a, x) => a + x.rc, 0);
+      return { year: +rg[0].slice(0, 4), mon: +rg[0].slice(5, 7), dim: days0.length, days: days0, shown: sh, last: sh.length,
+               uL: 0, uR: 0, nRd: 0, nRc: 0, dL: gL, dR: gRd + gRc, tL: gL, tR: gRd + gRc, tRd: gRd, tRc: gRc,
+               peak: sh.length ? sh.reduce((b, x) => (x.l > b.l ? x : b), sh[0]) : null,
+               avgL: lastLI >= 0 ? gL / (lastLI + 1) : 0, l2r: gL > 0 ? (gRd + gRc) / gL * 100 : 0, exact: exactAll, cmp: null, range: true };
+    }
+
     const cur = calc(ym, dim);
     if (!cur) return null;
     const { L, Rd, Rc, uL, uRd, uRc } = cur;
@@ -4060,7 +4204,7 @@ const DailyTab = React.memo(function DailyTab({ data, filters, months, RT, leads
     }
     return { year, mon, dim, days, shown, last, uL, uR, nRd, nRc, dL, dR: dRd + dRc, tL, tR, tRd, tRc, peak,
              avgL: lastL ? dL / lastL : 0, l2r: tL > 0 ? tR / tL * 100 : 0, exact: cur.exact, cmp };
-  }, [dd, ddu, sel, filters, RT, maps, upd, hasSt, dx]);
+  }, [dd, ddu, sel, filters, RT, maps, upd, hasSt, dx, rg, opts]);
 
   useEffect(() => {
     const canvas = chartRef.current;
@@ -4070,7 +4214,7 @@ const DailyTab = React.memo(function DailyTab({ data, filters, months, RT, leads
     chartInst.current = new Chart(canvas, {
       type: 'bar',
       data: {
-        labels: D.map(x => String(x.d)),
+        labels: D.map(x => dayLbl(x)),
         datasets: [
           { label: 'Leads', data: D.map(x => x.l), backgroundColor: '#5A3E1A2a', borderColor: '#5A3E1A', borderWidth: 1.5, borderRadius: 3, stack: 'leads', yAxisID: 'y' },
           { label: 'Retail — DMS', data: D.map(x => x.rd), backgroundColor: '#B8741A80', borderColor: '#B8741A', borderWidth: 1.5, borderRadius: 3, stack: 'retail', yAxisID: 'y' },
@@ -4086,13 +4230,13 @@ const DailyTab = React.memo(function DailyTab({ data, filters, months, RT, leads
           tooltip: {
             backgroundColor: 'rgba(11,22,41,.92)', titleColor: '#EFE2C8', bodyColor: '#D9BE8A', footerColor: '#FDE68A', padding: 10, cornerRadius: 8,
             callbacks: {
-              title: items => { const x = D[items[0].dataIndex]; return x.d + ' ' + MONTHS[view.mon - 1] + ' ' + view.year + ' (' + x.wd + ')'; },
+              title: items => { const x = D[items[0].dataIndex]; return x.d + ' ' + MONTHS[(x.mo || view.mon) - 1] + ' ' + (x.yr || view.year) + ' (' + x.wd + ')'; },
               footer: items => { const x = D[items[0].dataIndex]; return 'Total retail: ' + Nf(x.r); },
             }
           },
         },
         scales: {
-          x: { stacked: true, grid: { color: 'rgba(100,116,139,.1)' }, ticks: { color: '#475569', font: { size: 10 } }, title: { display: true, text: 'Day of month', color: '#94a3b8', font: { size: 9 } } },
+          x: { stacked: true, grid: { color: 'rgba(100,116,139,.1)' }, ticks: { color: '#475569', font: { size: 10 } }, title: { display: true, text: rg ? 'Date' : 'Day of month', color: '#94a3b8', font: { size: 9 } } },
           y: { stacked: true, grid: { color: 'rgba(100,116,139,.1)' }, ticks: { color: '#475569', font: { size: 10 } }, position: 'left', beginAtZero: true, title: { display: true, text: 'Volume', color: '#94a3b8', font: { size: 9 } } },
           y2: { stacked: false, position: 'right', ticks: { color: '#F5A623', font: { size: 10 }, callback: v => v + '%' }, grid: { display: false }, title: { display: true, text: 'L2R%', color: '#F5A623', font: { size: 9 } }, beginAtZero: true },
         }
@@ -4114,19 +4258,19 @@ const DailyTab = React.memo(function DailyTab({ data, filters, months, RT, leads
     const dayTxt = d => (d % 100 === 0 ? noDayLabel : (d % 100) + ' ' + MONTHS[Math.floor(d / 100) % 100 - 1] + ' ' + Math.floor(d / 10000));
     const pct = (l, rr) => (l > 0 ? +(rr / l * 100).toFixed(2) : '');
     const aoa = [['Date', 'Day', 'Leads (created)', 'Retail DMS', 'Retail VOC (Call Out)', 'Total Retail', 'L2R%']];
-    for (const x of view.shown) aoa.push([x.d + ' ' + MONTHS[view.mon - 1] + ' ' + view.year, x.wd, x.l, x.rd, x.rc, x.r, +x.l2r.toFixed(2)]);
+    for (const x of view.shown) aoa.push([x.d + ' ' + MONTHS[(x.mo || view.mon) - 1] + ' ' + (x.yr || view.year), x.wd, x.l, x.rd, x.rc, x.r, +x.l2r.toFixed(2)]);
     if (view.uL > 0 || view.uR > 0) aoa.push([noDayLabel, '', view.uL, view.nRd, view.nRc, view.uR, '']);
     aoa.push(['\u2211 Total', '', view.tL, view.tRd, view.tRc, view.tR, +view.l2r.toFixed(2)]);
-    const base = 'Day on Day ' + sel + (upd ? ' OU' : ' OC');
-    const fname = 'Jawa_DayOnDay_' + sel.replace("'", '') + (upd ? '_OnUpdate' : '_OnCreate');
+    const base = (rg ? 'Day on Day range' : 'Day on Day ' + sel) + (upd ? ' OU' : ' OC');
+    const fname = 'Jawa_DayOnDay_' + (rg ? rg[0] + '_to_' + rg[1] : sel.replace("'", '')) + (upd ? '_OnUpdate' : '_OnCreate');
     const ym = view.year * 100 + view.mon;
-    if (!(dx && dx.months.includes(ym))) { exportXlsx({ [base]: aoa }, fname); return; }
+    if (!(dx && (rg ? view.exact : dx.months.includes(ym)))) { exportXlsx({ [base]: aoa }, fname); return; }
 
     // Full detail for the filtered selection (same filters and rules as the tab).
     const P = dailyPreds(dx, filters, maps);
     const setTxt = (s, all) => (s && s.size ? [...s].join(', ') : all);
-    const fl = [['TVS Day on Day export'], [],
-      ['Month', sel], ['Basis', upd ? 'On Update (leads on creation day; retails on retail/attribution day)' : 'On Create (retails on the creation day of the lead)'],
+    const fl = [['Jawa Day on Day export'], [],
+      [rg ? 'Date range' : 'Month', periodTxt], ['Basis', upd ? 'On Update (leads on creation day; retails on retail/attribution day)' : 'On Create (retails on the creation day of the lead)'],
       ['Retail type shown', RT === 'dms' ? 'DMS only' : RT === 'co' ? 'Call Out (VOC) only' : 'DMS + Call Out (VOC)'],
       ['Lead Type', setTxt(filters.leadTypes, 'All')], ['Source', setTxt(filters.sources, 'All')], ['Model', setTxt(filters.models, 'All')],
       ['State', setTxt(filters.states, 'All')], ['City', setTxt(filters.cities, 'All')],
@@ -4141,7 +4285,7 @@ const DailyTab = React.memo(function DailyTab({ data, filters, months, RT, leads
     const acc = { mdl: new Map(), src: new Map(), lt: new Map(), st: new Map(), city: new Map(), pm: new Map() };
     const bump = (m, k, i, v) => { let e = m.get(k); if (!e) { e = [0, 0, 0]; m.set(k, e); } e[i] += v; };
     for (let i = 0; i < A.n.length; i++) {
-      if (Math.floor(A.d[i] / 100) !== ym) continue;
+      if (rg ? !inPeriod(A.d[i]) : Math.floor(A.d[i] / 100) !== ym) continue;
       if (!(P.okM[A.mi[i]] && P.okS[A.si[i]] && P.okT[A.lt[i]] && P.okSt[A.st[i]] && P.okC[A.ci[i]])) continue;
       leadRows.push([dayTxt(A.d[i]), M.mdl[A.mi[i]], M.src[A.si[i]], M.lt[A.lt[i]], M.st[A.st[i]], CN[A.ci[i]], A.n[i]]);
       bump(acc.mdl, M.mdl[A.mi[i]], 0, A.n[i]); bump(acc.src, M.src[A.si[i]], 0, A.n[i]); bump(acc.lt, M.lt[A.lt[i]], 0, A.n[i]);
@@ -4149,7 +4293,7 @@ const DailyTab = React.memo(function DailyTab({ data, filters, months, RT, leads
     }
     const retRows = [['Lead creation date', 'Retail date', 'Model (enquired)', 'Source', 'Lead Type', 'State', 'City', 'Purchased Model', 'Retail type', 'Retails']];
     for (let i = 0; i < B.n.length; i++) {
-      if (Math.floor(K[i] / 100) !== ym || B.rt[i] === 2) continue;
+      if ((rg ? !inPeriod(K[i]) : Math.floor(K[i] / 100) !== ym) || B.rt[i] === 2) continue;
       if (B.rt[i] === 0 ? !showD : !showC) continue;
       if (!((P.pmSel || P.okM[B.mi[i]]) && P.okS[B.si[i]] && P.okT[B.lt[i]] && P.okSt[B.st[i]] && P.okC[B.ci[i]])) continue;
       if (P.pmSel && !P.pmSel.has(B.pm[i])) continue;
@@ -4185,11 +4329,18 @@ const DailyTab = React.memo(function DailyTab({ data, filters, months, RT, leads
 
   const navCard = (withExport) => ce('div', { className: 'card', style: { padding: '12px 18px', marginBottom: 14, display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' } },
       ce('div', { className: 'fs-10', style: { fontWeight: 700, color: '#94A3B8', textTransform: 'uppercase', letterSpacing: '.06em' } }, 'Month'),
-      navBtn('◀', idx >= opts.length - 1, () => setSel(opts[idx + 1])),
-      ce('select', { value: sel, onChange: e => setSel(e.target.value),
+      navBtn('◀', idx >= opts.length - 1, () => pickMonth(opts[idx + 1])),
+      ce('select', { value: sel, onChange: e => pickMonth(e.target.value),
         style: { fontSize: 13, fontWeight: 700, padding: '5px 10px', borderRadius: 8, border: '1px solid #CBD5E1', background: '#fff', color: '#0f172a', fontFamily: 'inherit' } },
         opts.map(m => ce('option', { key: m, value: m }, m))),
-      navBtn('▶', idx <= 0, () => setSel(opts[idx - 1])),
+      navBtn('▶', idx <= 0, () => pickMonth(opts[idx - 1])),
+      ce('div', { className: 'fs-10', style: { fontWeight: 700, color: '#94A3B8', textTransform: 'uppercase', letterSpacing: '.06em', marginLeft: 14 } }, 'Date range'),
+      ce('input', { type: 'date', value: rangeFrom, min: bounds[0], max: bounds[1], onChange: e => setRangeFrom(e.target.value),
+        style: { fontSize: 12, padding: '4px 8px', borderRadius: 8, border: '1px solid ' + (rg ? '#B8741A' : '#CBD5E1'), background: '#fff', color: '#0f172a', fontFamily: 'inherit' } }),
+      ce('span', { style: { color: '#94A3B8', fontSize: 12 } }, 'to'),
+      ce('input', { type: 'date', value: rangeTo, min: bounds[0], max: bounds[1], onChange: e => setRangeTo(e.target.value),
+        style: { fontSize: 12, padding: '4px 8px', borderRadius: 8, border: '1px solid ' + (rg ? '#B8741A' : '#CBD5E1'), background: '#fff', color: '#0f172a', fontFamily: 'inherit' } }),
+      rg && ce('button', { className: 'btn btn-secondary', onClick: () => { setRangeFrom(''); setRangeTo(''); }, style: { fontSize: 12, padding: '4px 12px' } }, 'Clear range'),
       ce('div', { style: { marginLeft: 'auto' } }, withExport ? ce(ExportBtn, { onClick: exportData }) : null)
     );
 
@@ -4221,11 +4372,11 @@ const DailyTab = React.memo(function DailyTab({ data, filters, months, RT, leads
   if (view.last === 0) return msgCard('🔎', 'No leads for this selection in ' + sel, 'Try widening the Model, Source or Lead Type filters.');
 
   const KPIs = [
-    { label: 'Leads (month to date)', value: Nf(view.tL), sub: view.last + ' day' + (view.last === 1 ? '' : 's') + ' of data', color: '#5A3E1A', dl: view.cmp && fmtDelta(view.cmp.leads, '%') },
+    { label: rg ? 'Leads (selected range)' : 'Leads (month to date)', value: Nf(view.tL), sub: view.last + ' day' + (view.last === 1 ? '' : 's') + ' of data', color: '#5A3E1A', dl: view.cmp && fmtDelta(view.cmp.leads, '%') },
     { label: upd ? 'Retails (by attribution date)' : 'Retails (of leads created)', value: Nf(view.tR), sub: 'DMS ' + Nf(view.tRd) + ' · VOC ' + Nf(view.tRc), color: '#B8741A', dl: view.cmp && fmtDelta(view.cmp.retails, '%') },
     { label: 'L2R %', value: view.l2r.toFixed(1) + '%', sub: 'Retails ÷ Leads', color: '#F5A623', dl: view.cmp && fmtDelta(view.cmp.l2r, ' pp') },
     { label: 'Avg leads / day', value: Nf(Math.round(view.avgL)), sub: 'over days with data', color: '#7C3AED', dl: view.cmp && fmtDelta(view.cmp.avg, '%') },
-    { label: 'Peak day', value: view.peak ? Nf(view.peak.l) : '—', sub: view.peak ? view.peak.d + ' ' + MONTHS[view.mon - 1] + ' (' + view.peak.wd + ')' : '', color: '#059669', dl: view.cmp && fmtDelta(view.cmp.peak, '%') },
+    { label: 'Peak day', value: view.peak ? Nf(view.peak.l) : '—', sub: view.peak ? view.peak.d + ' ' + MONTHS[(view.peak.mo || view.mon) - 1] + ' (' + view.peak.wd + ')' : '', color: '#059669', dl: view.cmp && fmtDelta(view.cmp.peak, '%') },
   ];
 
   return ce('div', { className: 'fade-up' },
@@ -4242,11 +4393,11 @@ const DailyTab = React.memo(function DailyTab({ data, filters, months, RT, leads
       ))
     ),
     ce('div', { className: 'card', style: { padding: '16px 18px', marginBottom: 14 } },
-      ce('div', { className: 'section-title' }, 'Day-on-Day — ' + sel + ': Leads, Retails (DMS / VOC) & L2R%' + (upd ? ' · On Update' : ' · On Create')),
+      ce('div', { className: 'section-title' }, 'Day-on-Day — ' + periodTxt + ': Leads, Retails (DMS / VOC) & L2R%' + (upd ? ' · On Update' : ' · On Create')),
       ce('div', { style: { height: 300, position: 'relative' } }, ce('canvas', { ref: chartRef }))
     ),
     ce('div', { className: 'card', style: { padding: '16px 18px', marginBottom: 14 } },
-      ce('div', { className: 'section-title' }, 'Daily detail — ' + sel),
+      ce('div', { className: 'section-title' }, 'Daily detail — ' + periodTxt),
       ce('div', { className: 'scroll-x' },
         ce('table', null,
           ce('thead', null, ce('tr', null,
@@ -4257,8 +4408,8 @@ const DailyTab = React.memo(function DailyTab({ data, filters, months, RT, leads
             ce('th', null, 'Total Retail'),
             ce('th', null, 'L2R%'))),
           ce('tbody', null,
-            ...view.shown.map(x => ce('tr', { key: x.d },
-              ce('td', { className: 'label' }, x.d + ' ' + MONTHS[view.mon - 1] + ', ' + x.wd),
+            ...view.shown.map(x => ce('tr', { key: (x.yr || 0) + '-' + (x.mo || 0) + '-' + x.d },
+              ce('td', { className: 'label' }, x.d + ' ' + MONTHS[(x.mo || view.mon) - 1] + (rg ? ' ' + x.yr : '') + ', ' + x.wd),
               ce('td', null, Nf(x.l)),
               ce('td', { style: { color: '#B8741A', fontWeight: 700 } }, Nf(x.rd)),
               ce('td', { style: { color: '#7C3AED', fontWeight: 700 } }, Nf(x.rc)),
@@ -4671,6 +4822,19 @@ const VahanGapTab = React.memo(function VahanGapTab({ data }) {
   const mLabel = j => vh.months[j] + ((vh.cap || {})[vh.mkeys[j]] ? '*' : '');
   const periodTxt = months.map(mLabel).join(' + ');
 
+  // Staleness guard. When the Vahan source page cannot be read the pipeline keeps the previous Vahan
+  // block (so a bad scrape never fails the run), which means stale registrations look exactly like fresh
+  // ones. Compare Vahan's own "updated" date with the payload's sync time and say so when it falls behind.
+  const STALE_DAYS = 7;
+  const staleDays = useMemo(() => {
+    if (!vh || !vh.updated) return null;
+    const u = new Date(vh.updated + 'T00:00:00Z').getTime();
+    if (isNaN(u)) return null;
+    const sd = _syncDate(data && data.t);
+    return Math.floor(((sd ? sd.getTime() : Date.now()) - u) / 86400000);
+  }, [vh, data]);
+  const stale = staleDays != null && staleDays > STALE_DAYS;
+
   const toggleMonth = j => {
     const cur = new Set(months);
     if (cur.has(j)) { if (cur.size > 1) cur.delete(j); } else cur.add(j);
@@ -4690,6 +4854,13 @@ const VahanGapTab = React.memo(function VahanGapTab({ data }) {
     sub && ce('div', { className: 'fs-10', style: { color: '#64748B' } }, sub));
 
   return ce('div', { className: 'fade-up' },
+    stale && ce('div', { className: 'card', style: { padding: '12px 16px', marginBottom: 14, background: '#FEF2F2', border: '1px solid #FCA5A5' } },
+      ce('div', { className: 'fs-12', style: { fontWeight: 800, color: '#B91C1C', marginBottom: 4 } },
+        '\u26A0 Vahan data is ' + staleDays + ' days behind the rest of this dashboard'),
+      ce('div', { className: 'fs-11', style: { color: '#7F1D1D', lineHeight: 1.5 } },
+        'The last successful Vahan read was ' + dateTxt(vh.updated) + ', but the dashboard was rebuilt on ' + fmtSyncIST(data && data.t) + '. ' +
+        'Vahan has not been updated since (or could not be read), so every figure on this tab is as of ' + dateTxt(vh.through) + '. ' +
+        'Our leads and retails are trimmed to the same date, so the gap itself is still comparable \u2014 but none of it is current.')),
     ce('div', { className: 'card', style: { padding: '14px 18px', marginBottom: 14 } },
       ce('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 18, alignItems: 'flex-end' } },
         ce('div', null,
@@ -4708,7 +4879,7 @@ const VahanGapTab = React.memo(function VahanGapTab({ data }) {
           ce(MultiSelect, { label: 'State', options: states, selected: stF, onChange: setStF })),
         ce('div', { style: { marginLeft: 'auto', textAlign: 'right' } },
           ce('div', { className: 'fs-10', style: { color: '#64748B' } }, 'Vahan last updated'),
-          ce('div', { className: 'fs-13', style: { fontWeight: 700, color: '#334155' } }, dateTxt(vh.updated))))),
+          ce('div', { className: 'fs-13', style: { fontWeight: 700, color: stale ? '#B91C1C' : '#334155' }, title: stale ? staleDays + ' days behind the dashboard rebuild' : '' }, dateTxt(vh.updated))))),
 
     ce('div', { className: 'card', style: { padding: '14px 18px', marginBottom: 14, display: 'flex', flexWrap: 'wrap', gap: 28 } },
       kpi('CLPL retails (Vahan)', Nf(Math.round(calc.TV)), periodTxt + ' · all India'),
@@ -4908,6 +5079,332 @@ const SegTab = React.memo(function SegTab({ data, months, RT }) {
 });
 
 /* ════════════════════════════════════════════════════════════════════
+   CITY TIERS / OEM SHARE / MONTHLY SUMMARY / DEALER INSIGHTS  (moved over from the Old view)
+   Leads come from the full-cross table data.fu, retails from data.pmx, so every filter is exact here: Month, Lead Type, Source,
+   Model, State, City and, for retails, Purch. Model (which replaces the Model filter, as on the other tabs).
+   Reference figures (dealer tiers, OEM shares, CLPL retails) are in data.oem, see pipeline/oemshare.py.
+   ════════════════════════════════════════════════════════════════════ */
+const JW_TIERS = ['Top 40 Cities', 'Next 40 Cities', 'ROI Cities'];
+const JW_TIER_COL = ['#B8741A', '#7C3AED', '#64748B'];
+const JW_DTIERS = ['Tier 1', 'Tier 2', 'Tier 3', 'Tier 4', 'Unclassified'];
+const jwPct = (a, b) => (b > 0 ? a / b * 100 : null);
+const jwP1 = v => (v == null ? '—' : v.toFixed(1) + '%');
+const jwP2 = v => (v == null ? '—' : v.toFixed(2) + '%');
+const jwOn = s => !!(s && s.size > 0);
+
+// City Tier filter: works through the City filter, so every tab follows it.
+function applyCityTier(f, data) {
+  const t = f.tiers;
+  if (!jwOn(t) || !data || !data.oem) return f;
+  const cur = f.cities, out = new Set();
+  for (const c of data.maps.city) if (t.has(JW_TIERS[jwCityTier(data, c)]) && (!jwOn(cur) || cur.has(c))) out.add(c);
+  return { ...f, cities: out.size ? out : FILTER_CLEARED };
+}
+function jwLookup(data) {
+  const o = data.oem;
+  if (o._look) return o._look;
+  const tier = new Map(), dl = new Map(), home = new Map();
+  for (const c in o.city_tier) { const k = canonicalCity(c); tier.set(k, Math.min(tier.has(k) ? tier.get(k) : 2, o.city_tier[c])); }
+  for (const [c, n, t, s] of o.dealers) { const k = canonicalCity(c); dl.set(k + '|' + n, [t || 'Unclassified', s]); if (!home.has(n)) home.set(n, k); }
+  return (o._look = { tier, dl, home });
+}
+function jwCityTier(data, city) { const t = jwLookup(data).tier.get(city); return t == null ? 2 : t; }
+
+/* Calls onLead(n, city, dealer, state, model, month) and onRetail(n, city, dealer, state, purchased model, month, n DMS, n Call Out),
+   all as indexes into data.maps, for the rows that pass the filters. */
+function jwScan(data, filters, RT, leadsMode, onLead, onRetail, anyMonth) {
+  const mp = data.maps, mask = (sel, arr) => (jwOn(sel) ? arr.map(v => sel.has(v)) : null);
+  const M = anyMonth ? null : mask(filters.months, mp.lm), S = mask(filters.sources, mp.src), T = mask(filters.leadTypes, mp.lt),
+        D = mask(filters.models, mp.mdl), ST = mask(filters.states, mp.st), C = mask(filters.cities, mp.city), PM = mask(filters.purchasedModels, mp.mdl);
+  for (const r of rowsOf(data.fu)) {        // [st, city, dealer, src, model, lead type, month, L, R, Rd, Rc]
+    if (!r[7] || (M && !M[r[6]]) || (S && !S[r[3]]) || (T && !T[r[5]]) || (D && !D[r[4]]) || (ST && !ST[r[0]]) || (C && !C[r[1]])) continue;
+    onLead(r[7], r[1], r[2], r[0], r[4], r[6]);
+  }
+  const mc = leadsMode === 'create' ? 7 : 8;
+  for (const r of (data.pmx || [])) {       // [purchased model, model, src, st, lead type, city, dealer, lead month, retail month, R, Rd, Rc]
+    const m = r[mc];
+    if ((M && !M[m]) || (S && !S[r[2]]) || (T && !T[r[4]]) || (ST && !ST[r[3]]) || (C && !C[r[5]])) continue;
+    if (PM ? !PM[r[0]] : (D && !D[r[1]])) continue;
+    const n = RT === 'dms' ? r[10] : RT === 'co' ? r[11] : r[9];
+    if (n) onRetail(n, r[5], r[6], r[3], r[0], m, RT === 'co' ? 0 : r[10], RT === 'dms' ? 0 : r[11]);
+  }
+}
+/* One entry per dealer (city + name): leads, retails, dealer tier and OEM share. A dealer missing from the dealer master has leads under
+   several cities; it is listed once, under its main city (city totals keep the city of each lead, like every other tab). */
+function jwDealers(data, filters, RT, leadsMode) {
+  const mp = data.maps, { dl: look, home } = data.oem ? jwLookup(data) : { dl: new Map(), home: new Map() }, by = new Map(), alias = new Map();
+  const get = (c, d, s) => {
+    const a = c + '|' + d; let e = alias.get(a);
+    if (!e) {
+      const n = mp.dl[d], own = mp.city[c], city = look.has(own + '|' + n) ? own : (home.get(n) || own), k = city + '|' + n;
+      e = by.get(k);
+      if (!e) { const ref = look.get(k) || ['Unclassified', 0]; by.set(k, e = { key: k, dealer: n, city, state: mp.st[s], tier: ref[0], share: ref[1] * 100, leads: 0, rets: 0 }); }
+      if (city === own) e.state = mp.st[s];
+      alias.set(a, e);
+    }
+    return e;
+  };
+  let L = 0, R = 0;
+  jwScan(data, filters, RT, leadsMode, (n, c, d, s) => { get(c, d, s).leads += n; L += n; }, (n, c, d, s) => { get(c, d, s).rets += n; R += n; });
+  return { rows: [...by.values()], L, R };
+}
+
+function JwPills({ options, value, onChange }) {
+  return ce('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 6 } }, options.map(([id, label]) => ce('button', {
+    key: id, type: 'button', 'aria-pressed': value === id, onClick: () => onChange(id),
+    style: { padding: '5px 14px', borderRadius: 18, fontSize: 11, fontWeight: 700, fontFamily: 'inherit', cursor: 'pointer',
+      border: '1px solid ' + (value === id ? '#5A3E1A' : '#D9BE8A'), background: value === id ? '#5A3E1A' : '#fff', color: value === id ? '#fff' : '#5A3E1A' } }, label)));
+}
+const JwHead = ({ title, children }) => ce('div', { style: { display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', margin: '4px 0 10px' } },
+  ce('div', { className: 'section-title', style: { flex: '1 1 260px', marginBottom: 0 } }, title), children);
+const JwNote = ({ children }) => ce('div', { className: 'fs-11', style: { color: '#64748B', margin: '0 0 12px', lineHeight: 1.5 } }, children);
+const JwMissing = () => ce('div', { className: 'fs-14', style: { textAlign: 'center', padding: 60, color: '#94A3B8' } },
+  'The tier and OEM share figures are not in this data build yet. They appear after the next successful refresh.');
+
+/* Sortable, searchable table. cols: { k, l, f: format, text, tip }, total: an object with the same keys */
+function JwTable({ cols, rows, total, sort0, searchKeys, page = 25, file, tools, onRow, bandRow }) {
+  const [sort, setSort] = useState(sort0 || null), [q, setQ] = useState(''), [limit, setLimit] = useState(page);
+  useEffect(() => { setLimit(page); }, [q, rows, page]);
+  const shown = useMemo(() => {
+    const t = q.trim().toLowerCase();
+    let a = t && searchKeys ? rows.filter(r => searchKeys.some(k => String(r[k] || '').toLowerCase().includes(t))) : rows;
+    if (sort) {
+      const [k, dir] = sort;
+      a = a.slice().sort((x, y) => {
+        const u = x[k], v = y[k];
+        if (u == null || v == null) return (u == null) - (v == null);      // blanks always last
+        return dir * (typeof u === 'string' ? u.localeCompare(v) : u - v);
+      });
+    }
+    return a;
+  }, [rows, q, sort, searchKeys]);
+  const show = (c, r) => (c.f ? c.f(r[c.k], r) : r[c.k] == null ? '—' : typeof r[c.k] === 'number' ? Nf(r[c.k]) : r[c.k]);
+  const out = (c, r) => { const v = r[c.k]; return v == null ? '' : typeof v === 'number' ? +v.toFixed(4) : v; };
+  const click = c => { if (sort0) setSort(s => (s && s[0] === c.k ? [c.k, -s[1]] : [c.k, c.text ? 1 : -1])); };
+  return ce('div', { style: { marginBottom: 20 } },
+    ce('div', { style: { display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginBottom: 8 } }, tools,
+      searchKeys && ce('input', { value: q, onChange: e => setQ(e.target.value), placeholder: 'Search…', 'aria-label': 'Search table',
+        style: { padding: '5px 12px', border: '1px solid #E2E8F0', borderRadius: 20, fontSize: 12, fontFamily: 'inherit', width: 200 } }),
+      searchKeys && ce('span', { className: 'fs-10', style: { color: '#64748B' } }, Nf(shown.length) + ' rows'),
+      ce('span', { style: { flex: 1 } }),
+      ce(ExportBtn, { onClick: () => exportXlsx({ Data: [cols.map(c => c.x || c.l), ...(total ? [cols.map(c => out(c, total))] : []), ...shown.map(r => cols.map(c => out(c, r)))] }, file) })),
+    ce('div', { className: 'card scroll-x', style: { padding: 0 } }, ce('table', null,
+      ce('thead', null, bandRow || null, ce('tr', null, cols.map(c => ce('th', { key: c.k, title: c.tip || (sort0 ? 'Click to sort' : undefined), onClick: () => click(c),
+        style: { cursor: sort0 ? 'pointer' : 'default', textAlign: c.text ? 'left' : undefined } }, c.l + (sort && sort[0] === c.k ? (sort[1] > 0 ? ' ▲' : ' ▼') : ''))))),
+      ce('tbody', null,
+        total && ce('tr', { className: 'total-row' }, cols.map((c, i) => ce('td', { key: c.k, className: i ? undefined : 'label' }, show(c, total)))),
+        shown.length ? shown.slice(0, limit).map((r, n) => ce('tr', { key: r.key || n, onClick: onRow ? () => onRow(r) : undefined, style: onRow ? { cursor: 'pointer' } : undefined },
+          cols.map((c, i) => ce('td', { key: c.k, className: i ? undefined : 'label', style: c.text && i ? { textAlign: 'left', fontFamily: "'Inter',system-ui,sans-serif" } : undefined }, show(c, r)))))
+          : ce('tr', null, ce('td', { colSpan: cols.length, style: { textAlign: 'center', padding: 32, color: '#94A3B8' } }, 'No data for the selected filters.'))))),
+    shown.length > limit && ce('div', { style: { marginTop: 8, display: 'flex', gap: 10, alignItems: 'center' } },
+      ce('span', { className: 'fs-11', style: { color: '#64748B' } }, 'Showing ' + Nf(limit) + ' of ' + Nf(shown.length) + '. Excel has all of them.'),
+      ce('button', { className: 'btn btn-secondary', style: { fontSize: 11, padding: '4px 12px' }, onClick: () => setLimit(limit + 100) }, 'Show more')));
+}
+const jwSwatch = (i, label) => ce('span', { style: { whiteSpace: 'nowrap' } }, ce('span', { style: { display: 'inline-block', width: 9, height: 9, borderRadius: 2, marginRight: 7, background: JW_TIER_COL[i] } }), label);
+
+/* ── City Tiers: month-on-month by Top 40 / Next 40 / ROI, and every city ── */
+const CityTierTab = React.memo(function CityTierTab({ data, filters, RT, leadsMode }) {
+  const [share, setShare] = useState(false), [pick, setPick] = useState('all');
+  const v = useMemo(() => {
+    if (!data.oem) return null;
+    const mp = data.maps, ct = mp.city.map(c => jwCityTier(data, c)), nm = mp.lm.length;
+    const L = [0, 1, 2].map(() => new Array(nm).fill(0)), R = [0, 1, 2].map(() => new Array(nm).fill(0));
+    const cities = new Map(), look = jwLookup(data).dl;
+    const city = (c, d, s) => {
+      const k = c + '|' + s; let e = cities.get(k);
+      if (!e) cities.set(k, e = { key: k, city: mp.city[c], state: mp.st[s], t: ct[c], tier: JW_TIERS[ct[c]], dl: new Set(), leads: 0, rets: 0, oem: 0 });
+      if (!e.dl.has(d)) { e.dl.add(d); const ref = look.get(mp.city[c] + '|' + mp.dl[d]); if (ref) e.oem += ref[1] * 100; }
+      return e;
+    };
+    jwScan(data, filters, RT, leadsMode, (n, c, d, s, m, li) => { L[ct[c]][li] += n; city(c, d, s).leads += n; },
+      (n, c, d, s, pm, li) => { R[ct[c]][li] += n; city(c, d, s).rets += n; });
+    const used = mp.lm.map((m, i) => i).filter(i => L.some(a => a[i]) || R.some(a => a[i])).sort((a, b) => monthOrder(mp.lm[a]) - monthOrder(mp.lm[b]));
+    const sum = a => a.reduce((x, y) => x + y, 0);
+    const tl = sum(L.map(sum)), tr = sum(R.map(sum));
+    const rows = [...cities.values()].map(e => ({ ...e, dealers: e.dl.size, ls: jwPct(e.leads, tl), rs: jwPct(e.rets, tr), cr: jwPct(e.rets, e.leads) }));
+    return { L, R, used, labels: used.map(i => mp.lm[i]), sum, tl, tr, rows };
+  }, [data, filters, RT, leadsMode]);
+  const cityRows = useMemo(() => (v ? v.rows.filter(r => pick === 'all' || r.t === pick) : []), [v, pick]);
+  if (!v) return ce(JwMissing);
+
+  // one block of columns per month, then the whole period
+  const { L, R, used, labels, sum } = v, tgt = data.oem.tier_target || [];
+  const blocks = [...used.map((i, n) => ({ h: labels[n], l: L.map(a => a[i]), r: R.map(a => a[i]) })), { h: 'Total', l: L.map(sum), r: R.map(sum) }];
+  const per = share ? 6 : 3;
+  const cells = (b, t) => {
+    const l = t == null ? sum(b.l) : b.l[t], r = t == null ? sum(b.r) : b.r[t];
+    return share ? [l, jwPct(l, sum(b.l)), r, jwPct(r, sum(b.r)), t == null ? 100 : tgt[t], jwPct(r, l)] : [l, r, jwPct(r, l)];
+  };
+  const heads = share ? ['Leads', 'Lead share', 'Retails', 'Retail share', 'OEM share', 'Conv.'] : ['Leads', 'Retails', 'Conv.'];
+  const isP = share ? [0, 1, 0, 1, 1, 2] : [0, 0, 2];
+  const fmt = (x, i) => (isP[i] === 2 ? jwP2(x) : isP[i] ? jwP1(x) : Nf(x));
+  const line = t => blocks.flatMap(b => cells(b, t));
+  const exportGrid = () => exportXlsx({ 'City tiers': [['Tier', ...blocks.flatMap(b => heads.map(h => b.h + ' ' + h))],
+    ...[null, 0, 1, 2].map(t => [t == null ? 'Total' : JW_TIERS[t], ...line(t).map(x => (x == null ? '' : +x.toFixed(4)))])] }, 'Jawa_City_Tiers');
+  const row = t => ce('tr', { key: 't' + t, className: t == null ? 'total-row' : undefined },
+    ce('td', { className: 'label' }, t == null ? 'Total' : jwSwatch(t, JW_TIERS[t])),
+    line(t).map((x, i) => ce('td', { key: i, style: i % per === 0 ? { borderLeft: '2px solid #E8C078' } : undefined }, fmt(x, i % per))));
+  const cols = [{ k: 'city', l: 'City', text: 1 }, { k: 'state', l: 'State', text: 1 }, { k: 'tier', l: 'Tier', text: 1, f: (x, r) => jwSwatch(r.t, x) },
+    { k: 'dealers', l: 'Dealers' }, { k: 'leads', l: 'Leads' }, { k: 'ls', l: 'Lead share', f: jwP2, x: 'Lead share %' }, { k: 'rets', l: 'Retails' }, { k: 'rs', l: 'Retail share', f: jwP2, x: 'Retail share %' },
+    { k: 'oem', l: 'OEM share', f: jwP2, x: 'OEM share %', tip: 'Sum of the OEM contribution of the dealers in this city' }, { k: 'cr', l: 'Conv.', f: jwP2, x: 'Conv. %' }];
+  return ce('div', null,
+    ce(JwHead, { title: 'City tier performance, month on month' },
+      ce(JwPills, { options: [[false, 'Leads / Retails / Conv.'], [true, 'With shares']], value: share, onChange: setShare }), ce(ExportBtn, { onClick: exportGrid })),
+    ce('div', { className: 'card scroll-x', style: { padding: 0, marginBottom: 8 } }, ce('table', null,
+      ce('thead', null,
+        ce('tr', null, ce('th', { rowSpan: 2, style: { textAlign: 'left' } }, 'Tier'), blocks.map(b => ce('th', { key: b.h, colSpan: per, style: { textAlign: 'center' } }, b.h))),
+        ce('tr', null, blocks.flatMap(b => heads.map(h => ce('th', { key: b.h + h }, h))))),
+      ce('tbody', null, row(null), row(0), row(1), row(2)))),
+    ce(JwNote, null, 'Leads by the month they were created; retails ' + (leadsMode === 'create' ? 'in the month of the lead (On Create)' : 'in the month they were attributed (On Update)') +
+      '. OEM share is the client’s target split of retails (fixed). Vahan by Segment calls ROI “Rest of India”.'),
+    ce(JwHead, { title: 'All cities' }),
+    ce(JwTable, { cols, rows: cityRows, sort0: ['leads', -1], searchKeys: ['city', 'state'], file: 'Jawa_All_Cities',
+      tools: ce(JwPills, { options: [['all', 'All tiers'], [0, 'Top 40'], [1, 'Next 40'], [2, 'ROI']], value: pick, onChange: setPick }) }));
+});
+
+/* ── OEM Share: dealer tiers, every dealer, and model mix against the OEM's ── */
+const OemShareTab = React.memo(function OemShareTab({ data, filters, RT, leadsMode }) {
+  const [pick, setPick] = useState('all'), [mode, setMode] = useState('compare');
+  const listRef = useRef(null);
+  const v = useMemo(() => {
+    if (!data.oem) return null;
+    const { rows, L, R } = jwDealers(data, filters, RT, leadsMode);
+    const all = rows.map(r => { const cl = r.tier !== 'Unclassified', ls = jwPct(r.leads, L); return { ...r, oem: cl ? r.share : null, ls, rs: jwPct(r.rets, R), idx: cl && r.share > 0 ? ls / r.share : null }; });
+    const mk = (tier, a) => {
+      const s = f => a.reduce((x, r) => x + r[f], 0), share = s('share'), ls = jwPct(s('leads'), L), un = tier === 'Unclassified';
+      return { key: tier, tier, dealers: a.length, oem: un ? null : share, leads: s('leads'), ls, rets: s('rets'), rs: jwPct(s('rets'), R), idx: !un && share > 0 ? ls / share : null };
+    };
+    return { all, tiers: JW_DTIERS.map(t => mk(t, all.filter(r => r.tier === t))).filter(t => t.dealers), total: mk('Total', all) };
+  }, [data, filters, RT, leadsMode]);
+  const dealers = useMemo(() => (v ? v.all.filter(r => pick === 'all' || r.tier === pick) : []), [v, pick]);
+
+  const models = useMemo(() => {
+    if (!data.oem) return null;
+    const mp = data.maps, o = data.oem, cut = monthOrder(o.split), pre = mp.lm.map(m => monthOrder(m) < cut);
+    const side = () => ({ l: {}, r: {}, L: 0, R: 0 }), A = side(), B = side(), S = side();
+    const add = (o2, f, F, m, n) => { o2[f][m] = (o2[f][m] || 0) + n; o2[F] += n; };
+    jwScan(data, filters, RT, leadsMode, (n, c, d, s, m, li) => { for (const x of [pre[li] ? A : B, S]) add(x, 'l', 'L', mp.mdl[m], n); },
+      (n, c, d, s, pm, li) => { for (const x of [pre[li] ? A : B, S]) add(x, 'r', 'R', mp.mdl[pm], n); });
+    const preT = Object.values(o.model_pre).reduce((a, b) => a + b, 0), now = o.model_now;
+    const names = [...new Set(mp.mdl)].filter(m => S.l[m] || S.r[m] || now[m] || o.model_pre[m]).sort((a, b) => (now[b] || 0) - (now[a] || 0) || (S.l[b] || 0) - (S.l[a] || 0));
+    const one = (x, m, p) => ({ [p + 'rs']: jwPct(x.r[m] || 0, x.R), [p + 'r']: x.r[m] || 0, [p + 'cr']: jwPct(x.r[m] || 0, x.l[m] || 0) });
+    const tot = (x, p) => ({ [p + 'rs']: x.R ? 100 : null, [p + 'r']: x.R, [p + 'cr']: jwPct(x.R, x.L) });
+    const diff = r => ({ ...r, dO: r.ao == null || r.bo == null ? null : r.bo - r.ao, dR: r.ars == null || r.brs == null ? null : r.brs - r.ars, dC: r.acr == null || r.bcr == null ? null : r.bcr - r.acr });
+    return {
+      compare: names.map(m => diff({ key: m, m, isNew: !o.model_pre[m], ao: (o.model_pre[m] || 0) / preT * 100, ...one(A, m, 'a'), bo: now[m] == null ? null : now[m], ...one(B, m, 'b') })),
+      compareT: diff({ m: 'Total', ao: 100, bo: 100, ...tot(A, 'a'), ...tot(B, 'b') }),
+      sel: names.map(m => ({ key: m, m, bo: now[m] == null ? null : now[m], l: S.l[m] || 0, ls: jwPct(S.l[m] || 0, S.L), ...one(S, m, 'b') })),
+      selT: { m: 'Total', bo: 100, l: S.L, ls: S.L ? 100 : null, ...tot(S, 'b') },
+    };
+  }, [data, filters, RT, leadsMode]);
+  if (!v) return ce(JwMissing);
+
+  const x2 = n => (n == null ? '—' : ce('span', { style: { fontWeight: 700, color: n < 0.9 ? '#B91C1C' : n > 1.1 ? '#15803D' : '#334155' } }, n.toFixed(2) + '×'));
+  const idxTip = 'Our lead share ÷ OEM share. 1.0× is in proportion, below 1 the dealer gets fewer leads than its size';
+  const base = [{ k: 'oem', l: 'OEM share', f: jwP2, x: 'OEM share %' }, { k: 'leads', l: 'Leads' }, { k: 'ls', l: 'Our lead share', f: jwP2, x: 'Our lead share %' },
+    { k: 'rets', l: 'Retails' }, { k: 'rs', l: 'Our retail share', f: jwP2, x: 'Our retail share %' }, { k: 'idx', l: 'Lead index', f: x2, tip: idxTip }];
+  const dcol = d => (d == null ? '—' : ce('span', { style: { fontWeight: 700, color: Math.abs(d) < 0.05 ? '#64748B' : d > 0 ? '#15803D' : '#B91C1C' } }, Math.abs(d) < 0.05 ? '0.0' : (d > 0 ? '+' : '') + d.toFixed(1)));
+  const post = data.oem.split;
+  const cmp = [{ k: 'm', l: 'Model', text: 1 }, { k: 'ao', l: 'OEM share', x: 'Before: OEM share %', f: (n, r) => (r.isNew ? 'Not on sale' : jwP1(n)) }, { k: 'ars', l: 'Our retail share', x: 'Before: our retail share %', f: jwP1 }, { k: 'ar', l: 'Retails', x: 'Before: retails' }, { k: 'acr', l: 'Conv.', x: 'Before: conv. %', f: jwP1 },
+    { k: 'bo', l: 'OEM share', x: 'After: OEM share %', f: jwP1 }, { k: 'brs', l: 'Our retail share', x: 'After: our retail share %', f: jwP1 }, { k: 'br', l: 'Retails', x: 'After: retails' }, { k: 'bcr', l: 'Conv.', x: 'After: conv. %', f: jwP1 },
+    { k: 'dO', l: 'OEM share', x: 'Change: OEM share (pp)', f: dcol }, { k: 'dR', l: 'Our retail share', x: 'Change: our retail share (pp)', f: dcol }, { k: 'dC', l: 'Conv.', x: 'Change: conv. (pp)', f: dcol }];
+  const band = ce('tr', null, ce('th', null, ''), [['Before ' + post, 4], [post + ' onwards', 4], ['Change (pp)', 3]].map(([h, n]) => ce('th', { key: h, colSpan: n, style: { textAlign: 'center' } }, h)));
+  const selCols = [{ k: 'm', l: 'Model', text: 1 }, { k: 'bo', l: 'OEM share', x: 'OEM share %', f: jwP1 }, { k: 'br', l: 'Retails' }, { k: 'brs', l: 'Our retail share', x: 'Our retail share %', f: jwP2 },
+    { k: 'l', l: 'Leads' }, { k: 'ls', l: 'Our lead share', x: 'Our lead share %', f: jwP2 }, { k: 'bcr', l: 'Conv.', x: 'Conv. %', f: jwP2 }];
+  const choose = t => { setPick(t); if (listRef.current) listRef.current.scrollIntoView({ behavior: 'smooth', block: 'start' }); };
+  return ce('div', null,
+    ce(JwHead, { title: 'Dealer tiers by share of OEM sales' }),
+    ce(JwTable, { cols: [{ k: 'tier', l: 'Dealer tier', text: 1 }, { k: 'dealers', l: 'Dealers' }, ...base], rows: v.tiers, total: v.total, file: 'Jawa_Dealer_Tiers', onRow: r => choose(r.tier) }),
+    ce(JwNote, null, 'Click a tier to see its dealers. OEM share is each dealer’s part of the OEM’s total sales (from the client, fixed); only dealers with leads or retails in the selection are counted. Unclassified dealers have no OEM figure.'),
+    ce('div', { ref: listRef }), ce(JwHead, { title: 'All dealers' }),
+    ce(JwTable, { cols: [{ k: 'dealer', l: 'Dealer', text: 1 }, { k: 'city', l: 'City', text: 1 }, { k: 'state', l: 'State', text: 1 }, { k: 'tier', l: 'Dealer tier', text: 1 }, ...base], rows: dealers,
+      sort0: ['leads', -1], searchKeys: ['dealer', 'city', 'state'], file: 'Jawa_Dealers_OEM_Share',
+      tools: ce(JwPills, { options: [['all', 'All tiers'], ...JW_DTIERS.map(t => [t, t])], value: pick, onChange: setPick }) }),
+    ce(JwHead, { title: 'Model mix: OEM vs us' }),
+    mode === 'compare' ? ce(JwTable, { key: 'c', cols: cmp, rows: models.compare, total: models.compareT, bandRow: band, file: 'Jawa_Model_vs_OEM_Before_After',
+      tools: ce(JwPills, { options: [['compare', 'Before / after ' + post], ['sel', 'Selected months']], value: mode, onChange: setMode }) })
+      : ce(JwTable, { key: 's', cols: selCols, rows: models.sel, total: models.selT, file: 'Jawa_Model_vs_OEM',
+        tools: ce(JwPills, { options: [['compare', 'Before / after ' + post], ['sel', 'Selected months']], value: mode, onChange: setMode }) }),
+    ce(JwNote, null, 'Leads by the model enquired, retails by the model bought. The OEM mix is client data and changes only when it is updated by hand.'));
+});
+
+/* ── Monthly Summary: leads, retails, conversion and our share of CLPL's retails ── */
+const MonthSummaryTab = React.memo(function MonthSummaryTab({ data, filters, RT, leadsMode }) {
+  const v = useMemo(() => {
+    if (!data.oem) return null;
+    const mp = data.maps, clpl = data.oem.clpl || {}, by = mp.lm.map(m => ({ key: m, m, leads: 0, rets: 0, dms: 0, co: 0, clpl: clpl[m] == null ? null : clpl[m] }));
+    jwScan(data, filters, RT, leadsMode, (n, c, d, s, m, li) => { by[li].leads += n; }, (n, c, d, s, pm, li, a, b) => { by[li].rets += n; by[li].dms += a; by[li].co += b; });
+    const rows = by.filter(r => r.leads || r.rets).sort((a, b) => monthOrder(b.m) - monthOrder(a.m));
+    const sum = (f, a) => a.reduce((x, r) => x + (r[f] || 0), 0), withC = rows.filter(r => r.clpl != null);
+    const fin = (r, ret) => ({ ...r, cr: jwPct(r.rets, r.leads), con: r.clpl ? jwPct(ret, r.clpl) : null });
+    const T = { m: 'Total' }; for (const f of ['leads', 'rets', 'dms', 'co']) T[f] = sum(f, rows);
+    T.clpl = withC.length ? sum('clpl', withC) : null;
+    return { rows: rows.map(r => fin(r, r.rets)), total: fin(T, sum('rets', withC)), lack: rows.filter(r => r.clpl == null).map(r => r.m) };
+  }, [data, filters, RT, leadsMode]);
+  if (!v) return ce(JwMissing);
+  const cols = [{ k: 'm', l: 'Month', text: 1 }, { k: 'leads', l: 'Leads' }, { k: 'rets', l: 'Retails' }, { k: 'dms', l: 'DMS' }, { k: 'co', l: 'Call Out' }, { k: 'cr', l: 'Conversion', x: 'Conversion %', f: jwP2 },
+    { k: 'clpl', l: 'CLPL retails' }, { k: 'con', l: 'Our contribution', x: 'Our contribution %', f: jwP2, tip: 'Our retails ÷ CLPL’s total retails of the month' }];
+  return ce('div', null, ce(JwHead, { title: 'Monthly summary: leads, retails, conversion and contribution' }),
+    ce(JwTable, { cols, rows: v.rows, total: v.total, file: 'Jawa_Monthly_Summary' }),
+    ce(JwNote, null, 'CLPL retails are totals for all brands and all India, so the contribution reads lower when a filter is applied. ' +
+      (v.lack.length ? 'No CLPL figure yet for: ' + v.lack.join(', ') + '. Those months are left out of the total contribution.' : '')));
+});
+
+/* ── Dealer rankings + lead rerouting (inside Geo & Dealer) ── */
+const DealerRankings = React.memo(function DealerRankings({ data, filters, RT, leadsMode }) {
+  const [seg, setSeg] = useState('top');
+  const v = useMemo(() => {
+    const { rows, L, R } = jwDealers(data, filters, RT, leadsMode), avg = jwPct(R, L) || 0;
+    const q = rows.filter(r => r.leads >= 15).map(r => ({ ...r, cr: r.rets / r.leads * 100, gap: r.rets / r.leads * 100 - avg })).sort((a, b) => b.cr - a.cr || b.leads - a.leads);
+    const third = Math.ceil(q.length / 3);
+    let cum = 0;
+    const pareto = rows.filter(r => r.rets > 0).sort((a, b) => b.rets - a.rets || b.leads - a.leads).map((r, i) => { cum += r.rets; return { ...r, rank: i + 1, rs: jwPct(r.rets, R), cum: jwPct(cum, R) }; });
+    return { avg, n: q.length, top: q.slice(0, third), mid: q.slice(third, Math.max(third, q.length - third)), bottom: q.slice(Math.max(q.length - third, third)).reverse(), pareto };
+  }, [data, filters, RT, leadsMode]);
+  const id = [{ k: 'dealer', l: 'Dealer', text: 1 }, { k: 'city', l: 'City', text: 1 }, { k: 'state', l: 'State', text: 1 }];
+  const gap = d => ce('span', { style: { fontWeight: 700, color: d >= 0 ? '#15803D' : '#B91C1C' } }, (d >= 0 ? '+' : '') + d.toFixed(2) + ' pp');
+  return ce('div', null,
+    ce(JwHead, { title: 'Dealers by conversion rate' }),
+    ce(JwTable, { key: seg, page: 12, rows: v[seg], sort0: ['cr', seg === 'bottom' ? 1 : -1], file: 'Jawa_Dealer_Ranking_' + seg,
+      cols: [...id, { k: 'leads', l: 'Leads' }, { k: 'rets', l: 'Retails' }, { k: 'cr', l: 'Conv.', x: 'Conv. %', f: jwP2 }, { k: 'gap', l: 'vs average', x: 'vs average (pp)', f: gap }],
+      tools: ce(JwPills, { options: [['top', 'Top third'], ['mid', 'Middle third'], ['bottom', 'Bottom third']], value: seg, onChange: setSeg }) }),
+    ce(JwNote, null, Nf(v.n) + ' dealers have at least 15 leads in the selection. Average conversion of all dealers: ' + jwP2(v.avg) + '.'),
+    ce(JwHead, { title: 'Which dealers our retails depend on' }),
+    ce(JwTable, { page: 15, rows: v.pareto, file: 'Jawa_Dealer_Contribution', searchKeys: ['dealer', 'city', 'state'],
+      cols: [...id, { k: 'rank', l: 'Rank' }, { k: 'rets', l: 'Retails' }, { k: 'rs', l: 'Share', x: 'Share %', f: jwP2 }, { k: 'cum', l: 'Cumulative', x: 'Cumulative %', f: jwP1 }] }));
+});
+const DealerReroute = React.memo(function DealerReroute({ data, filters, RT, leadsMode }) {
+  const [st, setSt] = useState('');
+  const v = useMemo(() => {
+    const by = new Map();
+    for (const r of jwDealers(data, filters, RT, leadsMode).rows) if (r.leads >= 20) (by.get(r.state) || by.set(r.state, []).get(r.state)).push({ ...r, cr: r.rets / r.leads });
+    for (const a of by.values()) a.sort((x, y) => y.cr - x.cr || y.leads - x.leads);
+    const pair = (a, b) => {       // a receives 20% of b's leads
+      const g = a.cr - b.cr, vol = Math.round(b.leads * 0.2);
+      return g <= 0.01 || vol < 1 ? null : { key: a.key + b.key, to: a.dealer, toCity: a.city, state: a.state, tl: a.leads, tc: a.cr * 100, from: b.dealer, fromCity: b.city, fl: b.leads, fc: b.cr * 100, vol, extra: vol * g };
+    };
+    const out = [], one = st && by.has(st);
+    if (one) { const a = by.get(st); for (let i = 0; i < Math.floor(a.length / 2); i++) out.push(pair(a[i], a[a.length - 1 - i])); }
+    else for (const a of by.values()) if (a.length > 1) out.push(pair(a[0], a[a.length - 1]));
+    return { rows: out.filter(Boolean).sort((a, b) => b.extra - a.extra), states: [...by.keys()].filter(s => by.get(s).length > 1).sort(), one };
+  }, [data, filters, RT, leadsMode, st]);
+  return ce('div', null, ce(JwHead, { title: 'Lead rerouting opportunities' }),
+    ce(JwTable, { rows: v.rows, sort0: ['extra', -1], file: 'Jawa_Lead_Rerouting',
+      cols: [{ k: 'to', l: 'Send leads to', text: 1 }, { k: 'toCity', l: 'City', text: 1 }, { k: 'state', l: 'State', text: 1 }, { k: 'tl', l: 'Leads' }, { k: 'tc', l: 'Conv.', x: 'Conv. %', f: jwP2 },
+        { k: 'from', l: 'Take from', text: 1 }, { k: 'fromCity', l: 'City', x: 'From city', text: 1 }, { k: 'fl', l: 'Leads', x: 'From leads' }, { k: 'fc', l: 'Conv.', x: 'From conv. %', f: jwP2 },
+        { k: 'vol', l: 'Leads to move' }, { k: 'extra', l: 'Est. extra retails', f: x => '+' + x.toFixed(1) }],
+      tools: ce('select', { value: v.one ? st : '', onChange: e => setSt(e.target.value), 'aria-label': 'State', style: { padding: '5px 12px', border: '1px solid #D9BE8A', borderRadius: 20, fontSize: 12, fontFamily: 'inherit', background: '#fff' } },
+        ce('option', { value: '' }, 'Best pair in each state'), v.states.map(s => ce('option', { key: s, value: s }, s))) }),
+    ce(JwNote, null, 'Pairs a strong dealer with a weak one in the same state (both with at least 20 leads in the selection). The estimate moves 20% of the weak dealer’s leads and assumes they convert at the strong dealer’s rate. Pick one state to see more pairs.'));
+});
+function GeoDealerViews(props) {
+  const [view, setView] = useState('all');
+  return ce('div', null,
+    ce('div', { style: { marginBottom: 12 } }, ce(JwPills, { options: [['all', 'All dealers'], ['rank', 'Rankings'], ['route', 'Lead rerouting']], value: view, onChange: setView })),
+    view === 'rank' ? ce(DealerRankings, props) : view === 'route' ? ce(DealerReroute, props) : ce(GeoDealerTab, props));
+}
+
+/* ════════════════════════════════════════════════════════════════════
    LEAD × RETAIL MONTH  (as on the Bajaj dashboard)
    Rows = lead month, columns = month the retail is counted in. Leads from data.fu, retails from data.pmx, so every filter is exact;
    Purch. Model replaces the Model filter for retails, as on the other tabs. The Month filter picks the rows.
@@ -4988,6 +5485,7 @@ const LeadRetailMonthTab = React.memo(function LeadRetailMonthTab({ data, filter
 
 const TABS = [
   { id:'overview',    label:'Overview' },
+  { id:'monthly',     label:'Monthly Summary' },
   { id:'daily',       label:'Day on Day' },
   { id:'source',      label:'Source Analysis' },
   { id:'ltxsrc',      label:'LT × Source' },
@@ -4995,6 +5493,8 @@ const TABS = [
   { id:'modelperf',   label:'Model Performance' },
   { id:'statexmodel', label:'Geo & Model' },
   { id:'geodealer',   label:'Geo & Dealer' },
+  { id:'citytier',    label:'City Tiers' },
+  { id:'oemshare',    label:'Dealer Tiers & OEM Share' },
   { id:'vahan',       label:'Vahan Gap' },
   { id:'statusfunnel',label:'Status Funnel' },
   { id:'leadretail',  label:'Lead × Retail Month' },
@@ -5005,7 +5505,7 @@ const TABS = [
   { id:'tat',         label:'Lead → Retail TAT' },
 ];
 
-const _FS_KEY   = 'tvs_dashboard_font_size';
+const _FS_KEY   = 'jawa_dashboard_font_size';
 const _FS_STEPS = ['small', 'default', 'large', 'xl'];
 const _FS_SCALE = { small: 0.90, default: 1.00, large: 1.10, xl: 1.20 };
 function _initFS() {
@@ -5031,7 +5531,10 @@ function App() {
   const [leadsMode, setLeadsMode] = useState('update');
   const [uniq, setUniq]         = useState(true);   // unique leads only (default)
   const [RT, setRT]               = useState('all');
-  const [filters, setFilters]     = useState({ months:new Set(), leadTypes:new Set(), sources:new Set(), models:new Set(), states:new Set(), cities:new Set(), purchasedModels:new Set() });
+  const [uiFilters, setFilters]   = useState({ months:new Set(), segments:new Set(), leadTypes:new Set(), sources:new Set(), models:new Set(), states:new Set(), cities:new Set(), purchasedModels:new Set() });
+  // Brand (Jawa / Yezdi / BSA) is applied through the existing Model (enquired model -> leads) and Purch. Model (purchased model -> retails)
+  // filters, so leads follow the enquired model and retails follow the model actually bought, on every tab.
+  const filters = useMemo(() => applyCityTier(applySegment(uiFilters, data && data.maps ? data.maps.mdl : []), data), [uiFilters, data]);
   const [fontSize, setFontSize] = useState(_initFS);
   const bumpFS = useCallback((dir) => {
     setFontSize(cur => {
@@ -5054,7 +5557,7 @@ function App() {
   }, []);
 
   const handleLogout = useCallback(() => {
-    try { window.parent.postMessage({ jawa: 'signout' }, '*'); } catch(e) {}
+    try { window.parent.postMessage({ jawa: 'signout' }, location.origin); } catch(e) {}
   }, []);
 
   // role is verified by the outer page
@@ -5073,6 +5576,17 @@ function App() {
   }, [uniq]);
 
   useEffect(() => { if (auth && (auth.role === 'full' || auth.role === 'viewer' || auth.role === 'admin')) doFetch(); }, [auth && auth.role, uniq]);
+
+  // ── New build published? (version.json is written by every pipeline run) ──
+  const [newer, setNewer] = useState(false);
+  useEffect(() => {
+    const check = () => fetch('version.json?t=' + Date.now(), { cache: 'no-store' }).then(r => r.ok ? r.json() : null)
+      .then(v => { if (v && v.id && v.id !== '__BUILD_ID__') setNewer(true); }).catch(() => {});
+    const a = setTimeout(check, 15000), b = setInterval(check, 5 * 60 * 1000);
+    return () => { clearTimeout(a); clearInterval(b); };
+  }, []);
+  const reloadPage = () => { try { window.parent.location.reload(); } catch (e) { location.reload(); } };
+  const tellOuter = what => { try { window.parent.postMessage({ jawa: what }, location.origin); } catch (e) {} };
 
   // ── Derived data ───────────────────────────────────────────────────
   const effectiveData = useMemo(() => {
@@ -5104,7 +5618,7 @@ function App() {
     return buildPmMaps(effectiveData.pmr || [], filters.purchasedModels, effectiveData.maps);
   }, [effectiveData, filters.purchasedModels]);
 
-  // Daily detail file (Jul'26 onwards, every dimension) - loaded on demand when Purch. Model / City needs exact retails.
+  // Daily detail file (latest months, every dimension) - loaded on demand when Purch. Model / City needs exact retails.
   const needDx = !!(filters.cities && filters.cities.size) || !!(filters.purchasedModels && filters.purchasedModels.size);
   const [dxData, setDxData] = useState(null);
   useEffect(() => {
@@ -5189,7 +5703,7 @@ function App() {
     if (!effectiveData) return null;
     const cv = resolved && CITY_TABS.includes(tab) ? resolved : null;
     const props = { data: cv ? cv.data : effectiveData, filters: cv ? cv.filters : filters, months, RT, viewerMode, leadsMode, pmMaps: cv ? null : pmMaps,
-      onFiltersChange: f => startT(() => setFilters(f)), setRT, userKey: auth ? auth.email : '' };
+      onFiltersChange: f => startT(() => setFilters(f)), setRT, userKey: auth ? auth.email : '', role };
     switch (tab) {
       case 'overview':    return ce(OverviewTab,      props);
       case 'daily':       return ce(DailyTab, props);
@@ -5198,7 +5712,10 @@ function App() {
       case 'modelxsrc':   return ce(ModelSourceTab,    props);
       case 'modelperf':   return ce(ModelPerfTab,      props);
       case 'statexmodel': return ce(StateModelTab,     props);
-      case 'geodealer':   return ce(GeoDealerTab,       props);
+      case 'geodealer':   return ce(GeoDealerViews,     props);
+      case 'monthly':     return ce(MonthSummaryTab,    props);
+      case 'citytier':    return ce(CityTierTab,        props);
+      case 'oemshare':    return ce(OemShareTab,        props);
       case 'vahan':       return ce(VahanGapTab,        props);
       case 'statusfunnel':return ce(StatusFunnelTab,    props);
       case 'leadretail':  return ce(LeadRetailMonthTab, props);
@@ -5215,11 +5732,14 @@ function App() {
   const filterNotes = (() => {
     const on = s => !!(s && s.size > 0), f = filters, n = [];
     const cityOn = on(f.cities), pmOn = on(f.purchasedModels);
-    const olderSel = (months || []).some(m => { const x = /([A-Za-z]+)'(\d+)/.exec(m || ''); return x && (2000 + +x[2]) * 100 + MONTHS.indexOf(x[1]) + 1 < 202607; });
+    const exactFrom = dxData && dxData.months && dxData.months.length ? Math.min(...dxData.months) : 0;   // first month in the daily detail file
+    const olderSel = (months || []).some(m => { const x = /([A-Za-z]+)'(\d+)/.exec(m || ''); return x && (2000 + +x[2]) * 100 + MONTHS.indexOf(x[1]) + 1 < exactFrom; });
     if (CITY_TABS.includes(tab) && (cityOn || pmOn) && olderSel)
-      n.push("Purch. Model and City are exact from Jul'26 onwards. For earlier months in the selection, Purch. Model retails ignore State, Lead Type and City, and City ignores Lead Type.");
+      n.push('Purch. Model, Brand and City are exact from ' + MONTHS[exactFrom % 100 - 1] + "'" + String(Math.floor(exactFrom / 100) % 100) + " onwards. For earlier months in the selection, Purch. Model retails ignore State, Lead Type and City, and City ignores Lead Type.");
+    if (CITY_TABS.includes(tab) && (cityOn || pmOn) && dxData === false)
+      n.push('The daily detail file could not be loaded, so Purch. Model, Brand and City retails are approximate.');
     if (tab === 'statexmodel' && pmOn) n.push('The City \u00d7 Model table at the bottom does not apply the Purch. Model filter.');
-    if (tab === 'geodealer' && pmOn) n.push('Purch. Model filter is not applied on this tab (purchased-model retails are not available by Dealer).');
+    if (tab === 'geodealer' && pmOn) n.push('Purch. Model filter is not applied in the All dealers view (purchased-model retails are not available by Dealer).');
     if (tab === 'pivot' && pmOn && !(effectiveData && effectiveData.pmx && effectiveData.pmx.length) && (on(f.states) || on(f.leadTypes) || cityOn))
       n.push('Purch. Model retails are not split by State / Lead Type / City on this tab \u2014 retails follow Purch. Model, Month, Source and Model only.');
     if (tab === 'dispersion') {
@@ -5252,9 +5772,9 @@ function App() {
 
   const userChip = ce('div', { className:'user-chip' },
     ce('div', { className:'user-avatar' }, (auth.email || 'J')[0].toUpperCase()),
-    ce('span', { className:'user-name' }, auth.name || auth.email || 'Jawa dashboard'),
+    ce('span', { className:'user-name', title: auth.email }, auth.name || (auth.email || '').split('@')[0] || 'Jawa dashboard'),
     ce('span', { className:'user-role-badge ' + (viewerMode ? 'role-viewer' : 'role-full') },
-      viewerMode ? 'Viewer' : 'Full'),
+      viewerMode ? 'Viewer' : role === 'admin' ? 'Admin' : 'Full'),
   );
 
   return ce('div', { style:{minHeight:'100vh',background:'#f8fafc','--tvs-font-scale':_FS_SCALE[fontSize]} },
@@ -5270,13 +5790,11 @@ function App() {
               ),
               ce('div', null,
                 ce('div', { className:'fs-13',style:{fontWeight:800,color:'#0f172a',letterSpacing:'-.03em',lineHeight:1.1} }, 'Jawa Yezdi BSA'),
-                ce('div', { className:'fs-10',style:{color:'#B8741A',fontWeight:600} }, 'Lead Disposition Dashboard v2.0'),
+                ce('div', { className:'fs-10',style:{color:'#B8741A',fontWeight:600,whiteSpace:'nowrap'} }, 'Lead Disposition Dashboard v2.0'),
               )
             ),
-            ce('div', { style:{width:1,height:28,background:'#E2E8F0'} }),
-            syncChip,
           ),
-          ce('div', { style:{display:'flex',gap:8,alignItems:'center'} },
+          ce('div', { style:{display:'flex',gap:8,alignItems:'center',flexWrap:'wrap',justifyContent:'flex-end',whiteSpace:'nowrap'} },
             ce('label', { className:'fs-10', title:'Count each customer once (by mobile number): one enquiry per customer, the retailing one if any', style:{display:'flex',alignItems:'center',gap:6,background:'#F1F5F9',border:'1px solid #E2E8F0',borderRadius:20,padding:'4px 12px',fontWeight:700,color:'#475569',cursor:'pointer'} },
               ce('input', { type:'checkbox', checked:uniq, onChange:e=>setUniq(e.target.checked) }), 'Unique leads only'),
             ce('div', { style:{display:'flex',alignItems:'center',background:'#F1F5F9',borderRadius:20,padding:'2px',border:'1px solid #E2E8F0',gap:2} },
@@ -5308,7 +5826,10 @@ function App() {
               }, 'A+'),
             ),
             loading && ce('div', { className:'spinner' }),
-            ce('button', { className:'btn btn-secondary', style:{fontSize:11}, onClick:doFetch, title:'Reload the latest data (rebuilt at 10:30, 14:00, 18:00 and 00:00 IST)' }, '⟳ Refresh'),
+            ce('button', { className:'btn btn-secondary', style:{fontSize:11}, onClick: newer ? reloadPage : doFetch, title:'Reload the latest data (rebuilt at 10:00 and 16:00 IST)' }, newer ? '● New data, reload' : '⟳ Refresh'),
+            role === 'admin' && ce('a', { className:'btn btn-secondary', style:{fontSize:11,textDecoration:'none'}, href:'__RUN_URL__', target:'_blank', rel:'noopener',
+              title:'Opens GitHub Actions: click "Run workflow". The data updates in about 3-4 minutes.' }, '⟳ Rebuild now'),
+            role === 'admin' && ce('button', { className:'btn btn-secondary', style:{fontSize:11}, onClick:() => tellOuter('admin') }, '⚙ Admin Panel'),
             // Excel Dump (admin / full), like Hero: the lead-level dump lives in the outer page (dump.js), this view runs in its frame
             (auth.role === 'admin' || auth.role === 'full') && (()=>{ try { return typeof window.parent.jawaExcelDump === 'function'; } catch(e) { return false; } })() &&
               ce('button', { className:'btn', style:{fontSize:11, background:'#8A5A12', color:'#fff', border:'1px solid #8A5A12', fontWeight:700},
@@ -5316,6 +5837,7 @@ function App() {
                 onClick:(e)=>{ const b=e.currentTarget; b.disabled=true; b.textContent='Preparing…';
                   setTimeout(()=>{ try { window.parent.jawaExcelDump(); } finally { b.disabled=false; b.textContent='↓ Excel Dump'; } }, 50); } }, '↓ Excel Dump'),
             userChip,
+            auth.email && ce('button', { className:'btn-ghost', style:{fontSize:11,color:'#64748B'}, onClick:handleLogout }, 'Sign Out'),
           )
         ),
         ce('div', { style:{display:'flex',overflowX:'auto',gap:0} },
@@ -5340,7 +5862,8 @@ function App() {
           ce('div', null,
             ce('div', { className:'fs-14',style:{fontWeight:800,color:'#fff',letterSpacing:'-.02em',lineHeight:1.15} }, 'Jawa Yezdi BSA · LDR'),
             ce('div', { className:'fs-10',style:{color:'rgba(255,255,255,.75)',fontWeight:600} }, 'LEAD DISPOSITION DASHBOARD v2.0'),
-          )
+          ),
+          syncChip
         ),
         ce('div', { style:{display:'flex',alignItems:'center',gap:0,flexWrap:'wrap'} },
           [
@@ -5375,7 +5898,7 @@ function App() {
         ce('div', { className:'fs-13',style:{color:'#64748B'} }, 'Loading data…')
       ),
       effectiveData && ce('div', null,
-        tab !== 'vahan' && ce(FilterBar, { data:effectiveData, filters, onFiltersChange:f=>startT(()=>setFilters(f)), RT, setRT, viewerMode, tab }),
+        tab !== 'vahan' && ce(FilterBar, { data:effectiveData, filters:uiFilters, onFiltersChange:f=>startT(()=>setFilters(f)), RT, setRT, viewerMode, tab }),
         (tab === 'vahan' ? [] : filterNotes).map((t, i) => ce('div', { key:'fn'+i,
           className:'fs-10',style:{color:'#92400E',background:'#FFF3CD',border:'1px solid #F5A623',borderRadius:8,padding:'5px 12px',marginBottom:8}
         }, '⚠ ' + t)),
@@ -5636,6 +6159,8 @@ const DispersionTab = React.memo(function DispersionTab({ data, filters, months,
   // mdl_disp: maps enquired-model canonical name index → Retail Dispersion family,
   // used for same/cross-sell detection when comparing enquired vs purchased dimensions.
   const mdl_disp = maps.mdl_disp || maps.mdl;
+  // Enquired model whose Cross breakdown is expanded in the All-Months summary (null = none).
+  const [openCross, setOpenCross] = useState(null);
 
   // group by retail-attribution month → enquired_model_idx → purchased_model_idx → count
   const byMonth = useMemo(() => {
@@ -5874,19 +6399,21 @@ const DispersionTab = React.memo(function DispersionTab({ data, filters, months,
 
   // Build aggregated per-model dispersion for the summary table
   const dispSummaryRows = useMemo(() => {
-    const modelAcc = new Map(); // mdl name → { same, cross }
+    const modelAcc = new Map(); // mdl name → { same, cross, pm: Map(purchased family → count) }
     for (const [,mMap] of byMonth) {
       for (const [ei, piMap] of mMap) {
         const eMdl = maps.mdl[ei];
-        if (!modelAcc.has(eMdl)) modelAcc.set(eMdl, { same:0, cross:0 });
+        if (!modelAcc.has(eMdl)) modelAcc.set(eMdl, { same:0, cross:0, pm:new Map() });
         const e = modelAcc.get(eMdl);
         for (const [pi, cnt] of piMap) {
-          if (dlm[pi] !== 'Unknown' && dlm[pi] === mdl_disp[ei]) e.same+=cnt; else e.cross+=cnt;
+          if (dlm[pi] !== 'Unknown' && dlm[pi] === mdl_disp[ei]) { e.same += cnt; }
+          else { e.cross += cnt; const pn = dlm[pi]; e.pm.set(pn, (e.pm.get(pn) || 0) + cnt); }   // what they bought instead
         }
       }
     }
     return [...modelAcc.entries()]
-      .map(([m, e]) => ({ m, same:e.same, cross:e.cross, total:e.same+e.cross, disp:e.same+e.cross>0?e.cross/(e.same+e.cross)*100:0 }))
+      .map(([m, e]) => ({ m, same:e.same, cross:e.cross, total:e.same+e.cross, disp:e.same+e.cross>0?e.cross/(e.same+e.cross)*100:0,
+        pm: [...e.pm.entries()].sort((a,b) => (a[0]==='Unknown') - (b[0]==='Unknown') || b[1]-a[1]) }))   // biggest first, Unknown last
       .sort((a,b)=>b.total-a.total);
   }, [byMonth, maps, dlm, mdl_disp]);
 
@@ -5906,13 +6433,34 @@ const DispersionTab = React.memo(function DispersionTab({ data, filters, months,
             ce('th',{style:{minWidth:150}},'Dispersion%'),
           )),
           ce('tbody', null,
-            ...dispSummaryRows.map((r,i) => ce('tr',{key:i},
-              ce('td',{className:'label'},r.m),
-              ce('td',{style:{color:'#059669',fontWeight:700}},Nf(r.same)),
-              ce('td',{style:{color:'#B8741A',fontWeight:700}},Nf(r.cross)),
-              ce('td',null,Nf(r.total)),
-              ce('td',null,DISP_BAR(r.disp)),
-            )),
+            ...dispSummaryRows.flatMap((r,i) => {
+              const isOpen = openCross === r.m, canOpen = r.cross > 0 && r.pm.length > 0;
+              const out = [ce('tr',{key:'r'+i, style: isOpen ? {background:'#FFF7F7'} : null},
+                ce('td',{className:'label'},r.m),
+                ce('td',{style:{color:'#059669',fontWeight:700}},Nf(r.same)),
+                ce('td',{style:{color:'#B8741A',fontWeight:700,cursor:canOpen?'pointer':'default',userSelect:'none'},
+                  title: canOpen ? 'Show which models these customers actually bought' : '',
+                  onClick: () => { if (canOpen) setOpenCross(isOpen ? null : r.m); } },
+                  Nf(r.cross),
+                  canOpen && ce('span',{style:{marginLeft:5,fontSize:9,color:'#94A3B8'}}, isOpen ? '\u25BE' : '\u25B8')),
+                ce('td',null,Nf(r.total)),
+                ce('td',null,DISP_BAR(r.disp)),
+              )];
+              if (isOpen && canOpen) out.push(ce('tr',{key:'d'+i},
+                ce('td',{colSpan:5, style:{background:'#FFF7F7',padding:'8px 14px 12px',borderBottom:'1px solid #FECACA'}},
+                  ce('div',{style:{fontSize:10,fontWeight:700,color:'#B91C1C',letterSpacing:'.06em',textTransform:'uppercase',marginBottom:6}},
+                    'Bought instead \u2014 ' + Nf(r.cross) + ' retails'),
+                  ce('div',{style:{display:'flex',flexWrap:'wrap',gap:'3px 22px'}},
+                    r.pm.map(([pn,c],j) => ce('div',{key:j,style:{display:'flex',alignItems:'center',gap:8,minWidth:250,fontSize:11}},
+                      ce('span',{style:{flex:'1 1 auto',color: pn==='Unknown'?'#94A3B8':'#334155', fontWeight: pn==='Unknown'?400:600}}, pn),
+                      ce('span',{style:{fontFamily:'DM Mono,monospace',fontWeight:700,color:'#0f172a'}}, Nf(c)),
+                      ce('span',{style:{color:'#94A3B8',minWidth:40,textAlign:'right'}}, (c/r.cross*100).toFixed(1)+'%')
+                    ))
+                  )
+                )
+              ));
+              return out;
+            }),
             ce('tr',{className:'total-row'},
               ce('td',{className:'label'},'∑ Grand Total'),
               ce('td',{style:{color:'#059669',fontWeight:700}},Nf(crossMonthTotals.same)),
@@ -5943,7 +6491,7 @@ function storePivotTpls(email, list) {
   catch (e) { return false; }
 }
 
-const PivotTab = React.memo(function PivotTab({ data, filters, months, RT, leadsMode, pmMaps, onFiltersChange, setRT, userKey }) {
+const PivotTab = React.memo(function PivotTab({ data, filters, months, RT, leadsMode, pmMaps, onFiltersChange, setRT, userKey, role }) {
   const { maps } = data;
 
   const [rowDims,    setRowDims]    = useState(['mdl']);
@@ -5966,6 +6514,8 @@ const PivotTab = React.memo(function PivotTab({ data, filters, months, RT, leads
   const [dFrom,      setDFrom]      = useState('');     // Date filter (YYYY-MM-DD), applies at lead-creation-day level
   const [dTo,        setDTo]        = useState('');
   const [topN,       setTopN]       = useState(20);
+  const [expMenu,    setExpMenu]    = useState(false);
+  const [expBusy,    setExpBusy]    = useState(false);
   const [collapsed,  setCollapsed]  = useState(new Set());
   const [addRowOpen, setAddRowOpen] = useState(false);
   const [addColOpen, setAddColOpen] = useState(false);
@@ -6645,7 +7195,7 @@ const PivotTab = React.memo(function PivotTab({ data, filters, months, RT, leads
     setSortBy('__total__');
   }
 
-  function handleExport() {
+  function handleExport(withDetail) {
     if (!pivotResult || sortedRows.length === 0) return;
     const hasR2  = rowDims.length > 1;
     const hasC2  = colDims.length > 1;
@@ -6697,7 +7247,121 @@ const PivotTab = React.memo(function PivotTab({ data, filters, months, RT, leads
       gtRow.push(t);
     }
     aoa.push(gtRow);
+    if (withDetail === true) { exportPivotWithDetail(aoa); return; }
     exportXlsx({ ['Pivot']: aoa }, `Jawa_Pivot_${Date.now()}`);
+  }
+
+  // Admin: pivot + filters + summary tables + lead-level detail (aggregated rows from the daily detail file; no enquiry ids exist in the dashboard data).
+  async function exportPivotWithDetail(pivotAoa) {
+    setExpBusy(true);
+    try {
+      const dx0 = await loadDailyDetail();
+      if (!dx0 || dx0.t !== data.t) { alert('Lead-level detail is not available for this data build yet. Try again after the next rebuild.'); return; }
+      const dx = { ...dx0, cityName: dx0.maps.city.map(c => canonicalCity(c)) };
+      const upd = leadsMode === 'update';
+      const M0 = dx.maps;
+      const showD = RT !== 'co', showC = RT !== 'dms';
+      const ymSet = new Set();
+      for (const lbl of months) {
+        const m = String(lbl).match(/([A-Za-z]+)'(\d+)/); if (!m) continue;
+        const mo = MONTHS.indexOf(m[1].slice(0, 3)) + 1; if (mo > 0) ymSet.add((2000 + +m[2]) * 100 + mo);
+      }
+      const okYm = new Set([...ymSet].filter(v => dx.months.includes(v)));
+      if (!okYm.size) { alert('Lead-level detail is only available for the latest months in the daily detail file. None of the selected months are in it.'); return; }
+      const fromN = dFrom ? +dFrom.replace(/-/g, '') : 0, toN = dTo ? +dTo.replace(/-/g, '') : 99999999;
+      const inDate = d => d >= fromN && d <= toN;
+      const P = dailyPreds(dx, filters, maps);
+      // Context: only what the pivot on screen shows (its row/column values after Top N), per pivot dimension.
+      const mlbl = d => MONTHS[Math.floor(d / 100) % 100 - 1] + "'" + String(Math.floor(d / 10000) % 100).padStart(2, '0');
+      const dlbl = d => (d % 100 === 0 ? 'No day \u00B7 ' + mlbl(d) : Math.floor(d / 10000) + '-' + String(Math.floor(d / 100) % 100).padStart(2, '0') + '-' + String(d % 100).padStart(2, '0'));
+      const shownBy = {};   // dim -> Set of labels displayed
+      const addShown = (dim, lbl) => { (shownBy[dim] = shownBy[dim] || new Set()).add(lbl); };
+      for (const { label, entry } of sortedRows) {
+        addShown(rowDims[0], String(label));
+        if (rowDims[1]) for (const k of entry.children.keys()) addShown(rowDims[1], String(k));
+      }
+      for (const ck of orderedCols) {
+        if (colDims.length > 1) { const i = ck.indexOf(COL_SEP); addShown(colDims[0], ck.slice(0, i)); addShown(colDims[1], ck.slice(i + 1)); }
+        else addShown(colDims[0], String(ck));
+      }
+      const known = { mdl: new Set(M0.mdl), pmd: new Set(M0.mdl), src: new Set(M0.src), lt: new Set(M0.lt), st: new Set(M0.st), city: new Set(dx.cityName) };
+      const notes = [];
+      const restr = {};   // dim -> Set to enforce
+      for (const dim of Object.keys(shownBy)) {
+        if (dim === 'dl') { notes.push('Dealer is not in the detail data: not applied'); continue; }
+        if (dim === 'lm' || dim === 'day') { restr[dim] = shownBy[dim]; continue; }
+        if (known[dim] && [...shownBy[dim]].some(l => known[dim].has(l))) restr[dim] = shownBy[dim];
+        else notes.push((DIMS.find(d => d.key === dim)?.label || dim) + ' values could not be matched to the detail data: not applied');
+      }
+      const dimsInPivot = [...new Set([...rowDims, ...colDims])];
+      const okL = (d, mi, si, lt, st, ci, skipMdl) =>
+        (!restr.lm || restr.lm.has(mlbl(d))) && (!restr.day || restr.day.has(dlbl(d))) && (skipMdl || !restr.mdl || restr.mdl.has(M0.mdl[mi])) &&
+        (!restr.src || restr.src.has(M0.src[si])) && (!restr.lt || restr.lt.has(M0.lt[lt])) && (!restr.st || restr.st.has(M0.st[st])) &&
+        (!restr.city || restr.city.has(dx.cityName[ci]));
+      // Purchased-model view: retails of models outside the Model filter are the pivot's "(Other enquired models)" row.
+      const othOn = !!(restr.mdl && restr.mdl.has('(Other enquired models)'));
+      const isOth = mi => othOn && !restr.mdl.has(M0.mdl[mi]) && !(filters.models && filters.models.has(M0.mdl[mi]));
+      const okR = (k, mi, si, lt, st, ci, pm) => (isOth(mi) ? okL(k, 0, si, lt, st, ci, true) : okL(k, mi, si, lt, st, ci)) && (!restr.pmd || restr.pmd.has(M0.mdl[pm]));
+      const dayTxt = d => (d % 100 === 0 ? 'No day recorded' : (d % 100) + ' ' + MONTHS[Math.floor(d / 100) % 100 - 1] + ' ' + Math.floor(d / 10000));
+      const pct = (l, rr) => (l > 0 ? +(rr / l * 100).toFixed(2) : '');
+      const A = dx.L, B = dx.R, K = upd ? B.ud : B.cd, M = dx.maps, CN = dx.cityName;
+      const leadRows = [['Lead creation date', 'Model', 'Source', 'Lead Type', 'State', 'City', 'Leads']];
+      const retRows = [['Lead creation date', 'Retail date', 'Model (enquired)', 'Source', 'Lead Type', 'State', 'City', 'Purchased Model', 'Retail type', 'Retails']];
+      const acc = { mdl: new Map(), src: new Map(), lt: new Map(), st: new Map(), city: new Map(), pm: new Map() };
+      const bump = (m, k, i, v) => { let e = m.get(k); if (!e) { e = [0, 0, 0]; m.set(k, e); } e[i] += v; };
+      let tL = 0, tD = 0, tC = 0;
+      for (let i = 0; i < A.n.length; i++) {
+        if (!okYm.has(Math.floor(A.d[i] / 100)) || !inDate(A.d[i])) continue;
+        if (!(P.okM[A.mi[i]] && P.okS[A.si[i]] && P.okT[A.lt[i]] && P.okSt[A.st[i]] && P.okC[A.ci[i]])) continue;
+        if (!okL(A.d[i], A.mi[i], A.si[i], A.lt[i], A.st[i], A.ci[i])) continue;
+        leadRows.push([dayTxt(A.d[i]), M.mdl[A.mi[i]], M.src[A.si[i]], M.lt[A.lt[i]], M.st[A.st[i]], CN[A.ci[i]], A.n[i]]);
+        tL += A.n[i];
+        bump(acc.mdl, M.mdl[A.mi[i]], 0, A.n[i]); bump(acc.src, M.src[A.si[i]], 0, A.n[i]); bump(acc.lt, M.lt[A.lt[i]], 0, A.n[i]);
+        bump(acc.st, M.st[A.st[i]], 0, A.n[i]); bump(acc.city, CN[A.ci[i]], 0, A.n[i]);
+      }
+      for (let i = 0; i < B.n.length; i++) {
+        if (B.rt[i] === 2 || !okYm.has(Math.floor(K[i] / 100)) || !inDate(B.cd[i])) continue;
+        if (B.rt[i] === 0 ? !showD : !showC) continue;
+        if (!((P.pmSel || P.okM[B.mi[i]]) && P.okS[B.si[i]] && P.okT[B.lt[i]] && P.okSt[B.st[i]] && P.okC[B.ci[i]])) continue;
+        if (P.pmSel && !P.pmSel.has(B.pm[i])) continue;
+        if (!okR(K[i], B.mi[i], B.si[i], B.lt[i], B.st[i], B.ci[i], B.pm[i])) continue;
+        const slot = B.rt[i] === 0 ? 1 : 2;
+        retRows.push([dayTxt(B.cd[i]), dayTxt(B.ud[i]), M.mdl[B.mi[i]], M.src[B.si[i]], M.lt[B.lt[i]], M.st[B.st[i]], CN[B.ci[i]], M.mdl[B.pm[i]], slot === 1 ? 'DMS' : 'Call Out (VOC)', B.n[i]]);
+        if (slot === 1) tD += B.n[i]; else tC += B.n[i];
+        bump(acc.mdl, isOth(B.mi[i]) ? '(Other enquired models)' : M.mdl[B.mi[i]], slot, B.n[i]); bump(acc.src, M.src[B.si[i]], slot, B.n[i]); bump(acc.lt, M.lt[B.lt[i]], slot, B.n[i]);
+        bump(acc.st, M.st[B.st[i]], slot, B.n[i]); bump(acc.city, CN[B.ci[i]], slot, B.n[i]); bump(acc.pm, M.mdl[B.pm[i]], slot, B.n[i]);
+      }
+      const byDim = (title, m, withLeads) => {
+        const rows = [...m.entries()].sort((x, y) => (y[1][0] + y[1][1] + y[1][2]) - (x[1][0] + x[1][1] + x[1][2]));
+        const out = [withLeads ? [title, 'Leads', 'Retail DMS', 'Retail VOC (Call Out)', 'Total Retail', 'L2R%'] : [title, 'Retail DMS', 'Retail VOC (Call Out)', 'Total Retail']];
+        let tl = 0, td = 0, tc = 0;
+        for (const [k, v] of rows) { tl += v[0]; td += v[1]; tc += v[2]; out.push(withLeads ? [k, v[0], v[1], v[2], v[1] + v[2], pct(v[0], v[1] + v[2])] : [k, v[1], v[2], v[1] + v[2]]); }
+        out.push(withLeads ? ['\u2211 Total', tl, td, tc, td + tc, pct(tl, td + tc)] : ['\u2211 Total', td, tc, td + tc]);
+        return out;
+      };
+      const setTxt = (st, all) => (st && st.size ? [...st].join(', ') : all);
+      const fl = [['Jawa Pivot export (admin) \u2013 with summary and lead-level detail'], [],
+        ['Months', [...okYm].sort().map(v => MONTHS[v % 100 - 1] + "'" + String(Math.floor(v / 100) % 100).padStart(2, '0')).join(', ')],
+        ['Lead creation date from / to', (dFrom || 'start') + ' / ' + (dTo || 'end')],
+        ['Basis', upd ? 'On Update' : 'On Create'],
+        ['Retail type', RT === 'dms' ? 'DMS only' : RT === 'co' ? 'Call Out (VOC) only' : 'DMS + Call Out (VOC)'],
+        ['Lead Type', setTxt(filters.leadTypes, 'All')], ['Source', setTxt(filters.sources, 'All')], ['Model', setTxt(filters.models, 'All')],
+        ['State', setTxt(filters.states, 'All')], ['City', setTxt(filters.cities, 'All')], ['Purchased Model (retails only)', setTxt(filters.purchasedModels, 'All')], [],
+        ['Pivot rows', rowDims.map(k => DIMS.find(d => d.key === k)?.label || k).join(' > ')], ['Pivot columns', colDims.map(k => DIMS.find(d => d.key === k)?.label || k).join(' > ')],
+        ['Pivot metrics', metricsSel.map(k => METRICS.find(x => x.key === k)?.label || k).join(', ')], ['Top N rows shown', topN > 0 ? topN : 'All'],
+        ...Object.keys(restr).map(d => ['Limited to shown ' + (DIMS.find(x => x.key === d)?.label || d), restr[d].size + ' value(s)']),
+        ...notes.map(n => ['Note', n]), [],
+        ['Leads', tL], ['Retail DMS', tD], ['Retail VOC (Call Out)', tC], ['Total Retail', tD + tC], ['L2R%', pct(tL, tD + tC)], [],
+        ['Sheets', 'Filters | Pivot | Summary | one By-sheet per pivot dimension | Lead detail | Retail detail'],
+        ['Note', 'Lead detail / Retail detail are aggregated rows (day x model x source x lead type x state x city with counts). The dashboard data holds no enquiry-level rows. The detail covers only the months present in the daily detail file (latest months); the Pivot sheet above follows the on-screen pivot and may include older months.']];
+      const summary = [['Metric', 'Value'], ['Leads', tL], ['Retail DMS', tD], ['Retail VOC (Call Out)', tC], ['Total Retail', tD + tC], ['L2R%', pct(tL, tD + tC)]];
+      const sheets = { 'Filters': fl, 'Pivot': pivotAoa, 'Summary': summary };
+      const byMap = { mdl: ['By Model', 'Model', acc.mdl, true], src: ['By Source', 'Source', acc.src, true], lt: ['By Lead Type', 'Lead Type', acc.lt, true],
+        st: ['By State', 'State', acc.st, true], city: ['By City', 'City', acc.city, true], pmd: ['By Purchased Model', 'Purchased Model', acc.pm, false] };
+      for (const dim of dimsInPivot) { const b = byMap[dim]; if (b) sheets[b[0]] = byDim(b[1], b[2], b[3]); }
+      sheets['Lead detail'] = leadRows; sheets['Retail detail'] = retRows;
+      exportXlsx(sheets, `Jawa_Pivot_WithDetail_${Date.now()}`);
+    } finally { setExpBusy(false); }
   }
 
   const hasR2        = rowDims.length > 1;
@@ -6884,7 +7548,15 @@ const PivotTab = React.memo(function PivotTab({ data, filters, months, RT, leads
         ),
         tplActive && ce('button', { onClick: resetPivot, title: 'Clear the template: back to Model \u00D7 Month with no filters',
           style:{ ...selSt, fontWeight:600, whiteSpace:'nowrap', color:'#8A5A12', borderColor:'#8A5A12' } }, '\u21BA Reset pivot'),
-        !unsupported && !noData && !awaitingPipeline && ce(ExportBtn, { onClick: handleExport })
+        !unsupported && !noData && !awaitingPipeline && (role !== 'admin'
+          ? ce(ExportBtn, { onClick: () => handleExport(false) })
+          : ce('span', { style:{ position:'relative', display:'inline-block' } },
+              ce('button', { onClick: () => setExpMenu(v => !v), disabled: expBusy, title: 'Export to Excel',
+                style:{ padding:'4px 14px', fontSize:10, fontFamily:'inherit', fontWeight:700, border:'1px solid #D9BE8A', borderRadius:20, background:'#fff', color:'#2A1D10', cursor:'pointer', whiteSpace:'nowrap' } },
+                expBusy ? 'Preparing\u2026' : '\u2193 Export Excel \u25BE'),
+              expMenu && ce('div', { style:{ position:'absolute', right:0, top:'110%', zIndex:50, background:'#fff', border:'1px solid #CBD5E1', borderRadius:8, boxShadow:'0 6px 18px rgba(0,0,0,.15)', minWidth:260, padding:4 } },
+                ce('button', { onClick: () => { setExpMenu(false); handleExport(false); }, style:{ display:'block', width:'100%', textAlign:'left', padding:'8px 12px', fontSize:12, fontFamily:'inherit', background:'none', border:'none', cursor:'pointer' } }, 'Pivot only'),
+                ce('button', { onClick: () => { setExpMenu(false); handleExport(true); }, style:{ display:'block', width:'100%', textAlign:'left', padding:'8px 12px', fontSize:12, fontFamily:'inherit', background:'none', border:'none', cursor:'pointer' } }, 'Pivot + summary + lead-level detail (admin)'))))
       ),
     ),
 

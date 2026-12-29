@@ -26,6 +26,7 @@ from make_client import make_client
 import gzip
 from payload import build_payload, build_daily
 from segments import fetch_vahan, tier_lookup, build_seg, build_vahan
+from oemshare import build_oem
 
 MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 LIVE_FROM = "May'26"
@@ -329,6 +330,9 @@ def main():
     clpl = {k: v for k, v in json.load(open(I('clpl_retails.json'))).items() if not k.startswith('_')}
     a = app.index('const CLPL_RETAILS = {'); b = app.index('};', a) + 2
     app = app[:a] + 'const CLPL_RETAILS = ' + json.dumps(clpl) + ';' + app[b:]
+    # reference figures for the New view's City Tiers / OEM Share / Monthly Summary tabs (private: they travel only inside the payload)
+    try: payload['oem'] = payload_u['oem'] = build_oem(meta, payload['maps']['city'], tier_of, app, clpl)
+    except Exception as e: log(f'WARN OEM share figures not added, those tabs will say so: {e}')
     today = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None) + datetime.timedelta(hours=5, minutes=30)
     period = f"{months[0]}–{months[-1]}"
     shell, n = re.subn(r"Jawa Performance Dashboard \(May'25–[A-Z][a-z]{2}'\d\d\)", f"Jawa Performance Dashboard ({period})", shell)
@@ -346,7 +350,15 @@ def main():
     repo = os.environ.get('GITHUB_REPOSITORY', 'yashtayal-a11y/Jawa-Dashboard')
     rjs = (open(os.path.join(HERE, 'refresh.js'), encoding='utf-8').read().replace('__BUILD_ID__', build_id).replace('__BUILT__', built)
            .replace('__RUN_URL__', f'https://github.com/{repo}/actions/workflows/deploy.yml').replace('__AUTH_ON__', 'true' if auth_on else 'false'))
-    tjs = open(os.path.join(HERE, 'toggle.js'), encoding='utf-8').read()
+    run_url = f'https://github.com/{repo}/actions/workflows/deploy.yml'
+    new_only = False                   # True = only the New dashboard, no Old / New switch
+    tjs = open(os.path.join(HERE, 'toggle.js'), encoding='utf-8').read().replace('__NEW_ONLY__', 'true' if new_only else 'false')
+    if new_only:                       # keep this page covered while it loads under New (toggle.js uncovers it if New is missing)
+        assert ch.count('<html') == 1 and ch.count('</head>') == 1
+        ch = ch.replace('</head>', '''<script>document.documentElement.classList.add('jw-new-only')</script>
+<style>html.jw-new-only{background:#f8fafc}html.jw-new-only body{background:#f8fafc}html.jw-new-only body>*:not(.jw-nf){visibility:hidden}
+html.jw-new-only::before{content:'Loading Jawa dashboard…';position:fixed;top:45%;left:0;right:0;text-align:center;font:600 14px Inter,system-ui,sans-serif;color:#8a5a12}</style>
+</head>''')
     REFRESH = '<script>\n' + rjs + '\n</script>\n<script>\n' + tjs + '\n</script>\n'
     data_js = json.dumps(cdata, separators=(',', ':'))
     DUMP = '<script>\n' + open(os.path.join(HERE, 'dump.js'), encoding='utf-8').read() + '\n</script>\n'
@@ -372,7 +384,7 @@ def main():
     for nm, dd_ in (('jawa_daily', daily), ('jawa_daily_unique', daily_u)):
         with gzip.open(os.path.join(A.out, 'data', nm + '.json.gz'), 'wt', encoding='utf-8', compresslevel=6) as fh:
             json.dump(dd_, fh, separators=(',', ':'))
-    newapp = open(os.path.join(HERE, 'new_app.html'), encoding='utf-8').read().replace('__BUILD_ID__', build_id)
+    newapp = open(os.path.join(HERE, 'new_app.html'), encoding='utf-8').read().replace('__BUILD_ID__', build_id).replace('__RUN_URL__', run_url)
     open(os.path.join(A.out, 'new.html'), 'w', encoding='utf-8').write(newapp)
 
     live['leads'] = leads
