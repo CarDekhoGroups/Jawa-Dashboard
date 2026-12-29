@@ -4907,6 +4907,85 @@ const SegTab = React.memo(function SegTab({ data, months, RT }) {
         ce('tbody', null, body))));
 });
 
+/* ════════════════════════════════════════════════════════════════════
+   LEAD × RETAIL MONTH  (as on the Bajaj dashboard)
+   Rows = lead month, columns = month the retail is counted in. Leads from data.fu, retails from data.pmx, so every filter is exact;
+   Purch. Model replaces the Model filter for retails, as on the other tabs. The Month filter picks the rows.
+   Bajaj's projection is left out: tested on Jawa's past months it was up to 30% off.
+   ════════════════════════════════════════════════════════════════════ */
+const LeadRetailMonthTab = React.memo(function LeadRetailMonthTab({ data, filters, RT }) {
+  const [view, setView] = useState('n');     // n = retails, pl = % of the lead month's leads, pr = % of the retail month's retails
+  const v = useMemo(() => {
+    const mp = data.maps, mask = (sel, arr) => (sel && sel.size ? arr.map(x => sel.has(x)) : null);
+    const M = mask(filters.months, mp.lm), S = mask(filters.sources, mp.src), T = mask(filters.leadTypes, mp.lt), D = mask(filters.models, mp.mdl),
+          ST = mask(filters.states, mp.st), C = mask(filters.cities, mp.city), PM = mask(filters.purchasedModels, mp.mdl);
+    const n = mp.lm.length, leads = new Array(n).fill(0), cell = new Map(), colAll = new Array(n).fill(0);
+    for (const r of rowsOf(data.fu)) {        // [st, city, dealer, src, model, lead type, month, L, …]
+      if ((S && !S[r[3]]) || (T && !T[r[5]]) || (D && !D[r[4]]) || (ST && !ST[r[0]]) || (C && !C[r[1]])) continue;
+      leads[r[6]] += r[7];
+    }
+    for (const r of (data.pmx || [])) {       // [purchased model, model, src, st, lead type, city, dealer, lead month, retail month, R, Rd, Rc]
+      if ((S && !S[r[2]]) || (T && !T[r[4]]) || (ST && !ST[r[3]]) || (C && !C[r[5]]) || (PM ? !PM[r[0]] : (D && !D[r[1]]))) continue;
+      const q = RT === 'dms' ? r[10] : RT === 'co' ? r[11] : r[9];
+      if (!q) continue;
+      colAll[r[8]] += q;
+      const k = r[7] + '|' + r[8]; cell.set(k, (cell.get(k) || 0) + q);
+    }
+    const byTime = (a, b) => monthOrder(mp.lm[a]) - monthOrder(mp.lm[b]), idx = mp.lm.map((_, i) => i);
+    const at = (l, r) => cell.get(l + '|' + r) || 0;
+    const has = i => leads[i] > 0 || idx.some(r => at(i, r));
+    const rows = idx.filter(i => (!M || M[i]) && has(i)).sort(byTime);
+    const cols = idx.filter(r => rows.some(l => at(l, r))).sort(byTime);
+    const rowR = l => cols.reduce((s, r) => s + at(l, r), 0), colR = r => rows.reduce((s, l) => s + at(l, r), 0);
+    // how long retails take: share of the selected rows' retails by months after the lead month
+    const gap = [0, 0, 0, 0];
+    for (const l of rows) for (const r of cols) { const g = monthOrder(mp.lm[r]) - monthOrder(mp.lm[l]); gap[Math.max(0, Math.min(3, g))] += at(l, r); }
+    return { rows, cols, at, leads, colAll, rowR, colR, gap, name: i => mp.lm[i], max: Math.max(1, ...rows.map(l => Math.max(0, ...cols.map(r => at(l, r))))),
+      L: rows.reduce((s, l) => s + leads[l], 0), R: rows.reduce((s, l) => s + rowR(l), 0) };
+  }, [data, filters, RT]);
+  const { rows, cols, at, leads, colAll, rowR, colR, gap, name } = v;
+  if (!rows.length) return ce('div', { className: 'fs-14', style: { textAlign: 'center', padding: 60, color: '#94A3B8' } }, 'No data for the selected filters.');
+
+  const pct = (a, b, d) => (b > 0 ? (a / b * 100).toFixed(d) + '%' : '—');
+  const txt = (l, r) => { const x = at(l, r); return !x ? '' : view === 'n' ? Nf(x) : view === 'pl' ? pct(x, leads[l], 2) : pct(x, colAll[r], 1); };
+  const last = cols.length ? cols[cols.length - 1] : -1;
+  const exportData = () => exportXlsx({ 'Lead x Retail month': [
+    ['Lead month', 'Leads', ...cols.map(name), 'Retails', 'L2R %'],
+    ...rows.map(l => [name(l), leads[l], ...cols.map(r => at(l, r)), rowR(l), leads[l] ? +(rowR(l) / leads[l] * 100).toFixed(2) : '']),
+    ['Retails from these lead months', v.L, ...cols.map(colR), v.R, v.L ? +(v.R / v.L * 100).toFixed(2) : ''],
+    ['All retails of the month', '', ...cols.map(r => colAll[r])]] }, 'Jawa_Lead_x_Retail_Month');
+  const btn = (k, t) => ce('button', { key: k, type: 'button', 'aria-pressed': view === k, onClick: () => setView(k), className: 'fs-10',
+    style: { padding: '4px 12px', fontWeight: 700, border: 'none', borderRadius: 18, cursor: 'pointer', fontFamily: 'inherit', background: view === k ? '#5A3E1A' : 'transparent', color: view === k ? '#fff' : '#64748B' } }, t);
+  const bold = { fontWeight: 700 };
+  return ce('div', null,
+    ce(SummaryBar, { kpis: [
+      { label: 'Leads', value: Nf(v.L), color: '#5A3E1A' }, { label: 'Retails', value: Nf(v.R), color: '#B8741A' },
+      { label: 'Same month', value: pct(gap[0], v.R, 1), color: '#059669' }, { label: 'Next month', value: pct(gap[1], v.R, 1), color: '#0891B2' },
+      { label: '2 months later', value: pct(gap[2], v.R, 1), color: '#7C3AED' }, { label: '3+ months later', value: pct(gap[3], v.R, 1), color: '#475569' }] }),
+    ce('div', { style: { display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', margin: '12px 0 8px' } },
+      ce('div', { className: 'section-title', style: { flex: '1 1 220px', marginBottom: 0 } }, 'Lead month × Retail month'),
+      ce('div', { style: { display: 'inline-flex', background: '#F1F5F9', borderRadius: 20, padding: 2, border: '1px solid #E2E8F0', gap: 2 } },
+        btn('n', 'Retails'), btn('pl', '% of lead month’s leads'), btn('pr', '% of retail month’s retails')),
+      ce(ExportBtn, { onClick: exportData })),
+    ce('div', { className: 'card scroll-x', style: { padding: 0 } }, ce('table', null,
+      ce('thead', null, ce('tr', null, ce('th', { style: { textAlign: 'left' } }, 'Lead month ↓  Retail month →'), ce('th', null, 'Leads'),
+        cols.map(r => ce('th', { key: r }, name(r))), ce('th', null, 'Retails'), ce('th', null, 'L2R %'))),
+      ce('tbody', null,
+        rows.map(l => ce('tr', { key: l }, ce('td', { className: 'label' }, name(l)), ce('td', { style: bold }, Nf(leads[l])),
+          cols.map(r => { const x = at(l, r), k = x / v.max;
+            return ce('td', { key: r, title: x ? Nf(x) + ' retails in ' + name(r) + ' from ' + name(l) + ' leads' : undefined,
+              style: { background: x ? 'rgba(184,116,26,' + (0.08 + 0.72 * k).toFixed(3) + ')' : undefined, color: k > 0.6 ? '#fff' : undefined, outline: r === l ? '1px dashed #94A3B8' : undefined, outlineOffset: -2 } }, txt(l, r)); }),
+          ce('td', { style: bold }, Nf(rowR(l))), ce('td', { style: bold }, pct(rowR(l), leads[l], 2)))),
+        ce('tr', { className: 'total-row' }, ce('td', { className: 'label' }, 'Retails from these lead months'), ce('td', null, Nf(v.L)),
+          cols.map(r => ce('td', { key: r }, Nf(colR(r)))), ce('td', null, Nf(v.R)), ce('td', null, pct(v.R, v.L, 2))),
+        ce('tr', { className: 'total-row' }, ce('td', { className: 'label' }, 'All retails of the month'), ce('td', null, ''),
+          cols.map(r => ce('td', { key: r }, Nf(colAll[r]))), ce('td', null, ''), ce('td', null, ''))))),
+    ce('div', { className: 'fs-11', style: { color: '#64748B', marginTop: 10, lineHeight: 1.5 } },
+      'Read across: where the retails of one lead month landed. Read down: which lead months made up one month’s retails. The dashed cell is the same month. ' +
+      'The Month filter picks the lead months (rows), and the On Create / On Update switch does not matter here because both months are shown. ' +
+      'Recent lead months are still converting, so their L2R % will rise' + (last >= 0 ? '; ' + name(last) + ' retails may still be coming in.' : '.')));
+});
+
 const TABS = [
   { id:'overview',    label:'Overview' },
   { id:'daily',       label:'Day on Day' },
@@ -4918,6 +4997,7 @@ const TABS = [
   { id:'geodealer',   label:'Geo & Dealer' },
   { id:'vahan',       label:'Vahan Gap' },
   { id:'statusfunnel',label:'Status Funnel' },
+  { id:'leadretail',  label:'Lead × Retail Month' },
   { id:'dispersion',  label:'Retail Dispersion' },
   { id:'pivot',       label:'Pivot Table' },
   { id:'ageing',      label:'Retail Ageing' },
@@ -5121,6 +5201,7 @@ function App() {
       case 'geodealer':   return ce(GeoDealerTab,       props);
       case 'vahan':       return ce(VahanGapTab,        props);
       case 'statusfunnel':return ce(StatusFunnelTab,    props);
+      case 'leadretail':  return ce(LeadRetailMonthTab, props);
       case 'dispersion':  return ce(DispersionTab,     props);
       case 'pivot':       return ce(PivotTab,          props);
       case 'ageing':      return ce(RetailAgeingTab,   props);
