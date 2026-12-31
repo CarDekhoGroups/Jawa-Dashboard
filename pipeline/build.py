@@ -303,26 +303,30 @@ def main():
             p_ret[x['lid']] = {'rtype': 'DMS' if x['rsrc'] == 'DMS' else 'Call Out', 'rm': x['pm'], 'pm': x['rm'], 'rd': x.get('rd', ''), 'ad': x.get('ad', '')}
     built_iso = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None).isoformat()   # UTC; the dashboard shows it in IST
     payload = build_payload(p_leads, p_ret, built_iso)
-    # Unique-leads version: one enquiry per customer (mobile) per lead month, as the Old view does with a single month
-    # selected: the retailing enquiry if there is one, else the earliest created. A customer who enquires in two
-    # different months counts once in each of them.
+    # Unique-leads version: one enquiry per customer (mobile) per lead month: the retailing enquiry if there is one, else the
+    # earliest created. Every retailed enquiry is kept, so a customer who bought at two dealers counts as two retails and
+    # retails are the same with the button on or off (user's rule, 31 Dec 2026). A customer who enquires in two different
+    # months counts once in each of them.
     by_mob = {}
     for x, pl in zip(allrows, p_leads):
         by_mob.setdefault((x['mob'], x['lm']), []).append((x, pl))   # unique per customer per lead month
     u_leads, u_ret = [], {}
     for lst in by_mob.values():
-        rep_x, rep_pl = next(((x, pl) for x, pl in lst if x['rm']), None) or min(lst, key=lambda t: t[0]['date'])
-        u_leads.append(rep_pl)
-        if rep_x['rm']: u_ret[rep_x['lid']] = p_ret[rep_x['lid']]
+        for rep_x, rep_pl in [t for t in lst if t[0]['rm']] or [min(lst, key=lambda t: t[0]['date'])]:
+            u_leads.append(rep_pl)
+            if rep_x['rm']: u_ret[rep_x['lid']] = p_ret[rep_x['lid']]
+    repeat = len(u_leads) - len(by_mob)            # retails beyond a customer's first in the same lead month
+    if len(u_ret) != len(p_ret): log(f"WARN unique view has {len(u_ret):,} retails, all leads {len(p_ret):,}")
     payload_u = build_payload(u_leads, u_ret, built_iso)
     daily, daily_u = build_daily(p_leads, p_ret, built_iso), build_daily(u_leads, u_ret, built_iso)
     payload['uq'], payload_u['uq'] = 0, 1
+    payload_u['uq_rep'] = repeat
     # CLPL segments (Top 40 / Next 40 / Rest of India): our retails vs Vahan registrations
     live['vahan'] = fetch_vahan(live.get('vahan'), log)
     tier_of = tier_lookup(ct)
     payload['seg'], payload_u['seg'] = build_seg(payload, live['vahan'], tier_of), build_seg(payload_u, live['vahan'], tier_of)
     payload['vahan'], payload_u['vahan'] = build_vahan(payload, live['vahan']), build_vahan(payload_u, live['vahan'])
-    log(f"new-view unique payload: {len(u_leads):,} customers, {len(u_ret):,} retailed")
+    log(f"new-view unique payload: {len(u_leads):,} leads, {len(u_ret):,} retails ({repeat} repeat retails of the same customer kept)")
     log(f"new-view payload: {len(p_leads):,} leads, {len(p_ret):,} retails, ageing {payload['ram_meta']}")
 
     # ---- 6. render (client copy: Source / Lead Type already collapsed above)

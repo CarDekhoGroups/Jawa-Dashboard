@@ -5798,8 +5798,9 @@ function App() {
             ),
           ),
           ce('div', { style:{display:'flex',gap:8,alignItems:'center',flexWrap:'wrap',justifyContent:'flex-end',whiteSpace:'nowrap'} },
-            ce('label', { className:'fs-10', title:'Count each customer once (by mobile number): one enquiry per customer, the retailing one if any', style:{display:'flex',alignItems:'center',gap:6,background:'#F1F5F9',border:'1px solid #E2E8F0',borderRadius:20,padding:'4px 12px',fontWeight:700,color:'#475569',cursor:'pointer'} },
-              ce('input', { type:'checkbox', checked:uniq, onChange:e=>setUniq(e.target.checked) }), 'Unique leads only'),
+            ce('label', { className:'fs-10', title:'Leads: each customer (mobile number) counts once per lead month. Retails: every retail counts, also when the same customer bought twice.', style:{display:'flex',alignItems:'center',gap:6,background:'#F1F5F9',border:'1px solid #E2E8F0',borderRadius:20,padding:'4px 12px',fontWeight:700,color:'#475569',cursor:'pointer'} },
+              ce('input', { type:'checkbox', checked:uniq, onChange:e=>setUniq(e.target.checked) }), 'Unique leads only',
+              uniq && data && data.uq_rep > 0 && ce('span', { style:{fontWeight:500,color:'#8A5A12'} }, 'incl. ' + Nf(data.uq_rep) + ' repeat retail' + (data.uq_rep === 1 ? '' : 's'))),
             ce('div', { style:{display:'flex',alignItems:'center',background:'#F1F5F9',borderRadius:20,padding:'2px',border:'1px solid #E2E8F0',gap:2} },
               ce('button', {
                 onClick:()=>setLeadsMode('create'),
